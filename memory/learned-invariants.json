@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0",
+  "description": "Verified openGauss / GaussDB kernel invariants & Skeptic exemptions accumulated across real audits. Loaded automatically by Stage 1 & Stage 4a.",
+  "invariants": [
+    {
+      "id": "INV-001",
+      "subsystems": ["global", "threadpool_session_guc"],
+      "statement": "EXEC_BACKEND is unconditionally defined in openGauss builds, so read_nondefault_variables() and GUC nondefault file paths ARE compiled and reachable on Linux.",
+      "evidence": "src/include/c.h:1203",
+      "impact": "build-fact",
+      "added_at": "2026-11-30"
+    },
+    {
+      "id": "INV-002",
+      "subsystems": ["global", "threadpool_session_guc", "execution_engines"],
+      "statement": "-DPGXC is unconditionally defined in CMake build options; however ENABLE_MULTIPLE_NODES distinguishes distributed CN/DN builds from centralized single-node openGauss builds.",
+      "evidence": "cmake/src/build_options.cmake:184; src/gausskernel/process/tcop/postgres.cpp:5277",
+      "impact": "build-fact",
+      "added_at": "2026-11-30"
+    },
+    {
+      "id": "INV-003",
+      "subsystems": ["cstore_compression", "storage_engines"],
+      "statement": "Standard disk CStore caps max_batchrow at RelMaxFullCuSize = 60,000, and HTAP IMCStoreInsert currently hardcodes m_compress_modes = 0 (COMPRESS_NO). Codec bugs requiring >60,000 or >=65,536 rows per CU share this upstream runtime gate.",
+      "evidence": "src/common/backend/utils/misc/reloptions.cpp:222-225; src/gausskernel/storage/htap/imcstore_insert.cpp:66",
+      "impact": "reachability-gate",
+      "added_at": "2026-11-30"
+    },
+    {
+      "id": "INV-004",
+      "subsystems": ["ddl_expression_privilege"],
+      "statement": "openGauss intentionally restricts expression user-switching (ii_ExpressionUsers / change_user) to index expressions only; partial index predicates (ii_Predicate), CHECK constraints, DEFAULT expressions, and generated columns follow standard PostgreSQL invoker semantics.",
+      "evidence": "src/gausskernel/optimizer/util/clauses.cpp:2412,2428; src/gausskernel/runtime/executor/execMain.cpp:2602",
+      "impact": "skeptic-exemption",
+      "added_at": "2026-11-30"
+    },
+    {
+      "id": "INV-005",
+      "subsystems": ["ddl_expression_privilege"],
+      "statement": "index_concurrently_create_copy overwrites indexInfo fields without recomputing ii_ExpressionUsers, but calls index_create with skip_build=true and later rebuilds via BuildIndexInfo before index build.",
+      "evidence": "src/common/backend/catalog/index.cpp:1421,1459-1479,1584,1608",
+      "impact": "skeptic-exemption",
+      "added_at": "2026-11-30"
+    },
+    {
+      "id": "INV-006",
+      "subsystems": ["threadpool_session_guc"],
+      "statement": "GUC_SUPERUSER_ONLY flag is only checked on SHOW, NOT on SET in set_config_option; PGC_USERSET GUCs bound to g_instance can be modified by ordinary sessions unless context is PGC_SUSET/PGC_SIGHUP.",
+      "evidence": "src/common/backend/utils/misc/guc.cpp:8232",
+      "impact": "build-fact",
+      "added_at": "2026-11-30"
+    },
+    {
+      "id": "INV-007",
+      "subsystems": ["execution_engines", "join_operators"],
+      "statement": "Row-executor JOIN_RIGHT_ANTI_FULL plans require hashable non-distributable join keys (e.g. float8, inet, bit) under IS_STREAM_PLAN to avoid optimizer rewriting to vectorized or redistributed plans.",
+      "evidence": "src/gausskernel/optimizer/plan/createplan.cpp",
+      "impact": "reachability-gate",
+      "added_at": "2026-11-30"
+    }
+  ]
+}

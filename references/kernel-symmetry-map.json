@@ -1,0 +1,175 @@
+{
+  "schema_version": "2.0",
+  "description": "GaussDB / openGauss C++ kernel architectural symmetry map (v2.0). Extend whenever new storage engines, distributed components, or execution paths are added.",
+  "families": [
+    {
+      "id": "storage_engines",
+      "name": "Table Storage Engines (Astore / Ustore / Cstore / MOT / HBStore)",
+      "paths": [
+        "src/gausskernel/storage/access/heap",
+        "src/gausskernel/storage/access/ustore",
+        "src/gausskernel/storage/cstore",
+        "src/gausskernel/storage/mot",
+        "src/gausskernel/storage/access/hbstore"
+      ],
+      "hint": "Tuple visibility, MVCC, vacuum/prune, undo/redo, page locking, and buffer pinning bugs fixed in one storage engine frequently recur in parallel storage engines."
+    },
+    {
+      "id": "ustore_undo_recycle",
+      "name": "Ustore Undo, Rollback & Page Recycle Subsystem",
+      "paths": [
+        "src/gausskernel/storage/access/ustore/undo",
+        "src/gausskernel/storage/access/ustore/knl_uheap.cpp",
+        "src/gausskernel/storage/access/ustore/knl_upage.cpp",
+        "src/gausskernel/storage/access/ustore/knl_uvisibility.cpp",
+        "src/gausskernel/storage/access/ubtree/ubtrecycle.cpp"
+      ],
+      "hint": "Ustore TD slot management, undo record chain traversal, async rollback, and UBTree recycle queue share XID/CSN visibility and crash-recovery idempotency invariants."
+    },
+    {
+      "id": "btree_index_family",
+      "name": "B-Tree & Secondary Index Families",
+      "paths": [
+        "src/gausskernel/storage/access/nbtree",
+        "src/gausskernel/storage/access/ubtree",
+        "src/gausskernel/storage/access/ubtreepcr",
+        "src/gausskernel/storage/access/cbtree",
+        "src/gausskernel/storage/access/gin",
+        "src/gausskernel/storage/access/gist",
+        "src/gausskernel/storage/access/hash",
+        "src/gausskernel/storage/access/spgist",
+        "src/gausskernel/storage/access/datavec"
+      ],
+      "hint": "nbtree, ubtree, ubtreepcr, and cbtree share PostgreSQL nbtree lineage. Root cache, page split/delete, latch coupling, recycle queue, and WAL redo fixes in one must be audited across siblings."
+    },
+    {
+      "id": "execution_engines",
+      "name": "Execution Engines (Row Executor / Vectorized / OpFusion / LightProxy / Codegen)",
+      "paths": [
+        "src/gausskernel/runtime/executor",
+        "src/gausskernel/runtime/vecexecutor",
+        "src/gausskernel/runtime/opfusion",
+        "src/gausskernel/runtime/codegen"
+      ],
+      "sibling_files": [
+        "src/gausskernel/runtime/executor/lightProxy.cpp",
+        "src/gausskernel/runtime/opfusion/opfusion.cpp",
+        "src/common/backend/utils/cache/plancache.cpp",
+        "src/gausskernel/process/tcop/postgres.cpp"
+      ],
+      "hint": "Row executor, vectorized executor, OpFusion (DN bypass), lightProxy (CN bypass under ENABLE_MULTIPLE_NODES), and LLVM codegen implement parallel query execution paths. Portal lifecycle, rescan/reset, and expression semantics must stay consistent across all paths."
+    },
+    {
+      "id": "join_operators",
+      "name": "Join Operators & Spill-to-Disk (Row & Vectorized)",
+      "paths": [
+        "src/gausskernel/runtime/executor/nodeHashjoin.cpp",
+        "src/gausskernel/runtime/executor/nodeHash.cpp",
+        "src/gausskernel/runtime/executor/nodeMergejoin.cpp",
+        "src/gausskernel/runtime/executor/nodeNestloop.cpp",
+        "src/gausskernel/runtime/vecexecutor/vecnode/vechashjoin.cpp",
+        "src/gausskernel/runtime/vecexecutor/vecnode/vecmergejoin.cpp",
+        "src/gausskernel/runtime/vecexecutor/vecnode/vecnestloop.cpp",
+        "src/gausskernel/optimizer/path/joinpath.cpp",
+        "src/gausskernel/optimizer/plan/createplan.cpp"
+      ],
+      "hint": "JoinType enum handling (especially GaussDB extensions like JOIN_RIGHT_ANTI_FULL, JOIN_RIGHT_SEMI, JOIN_RIGHT_ANTI, JOIN_RIGHT) often misses branches in bucket unlinking, match-flag reset, rescan reuse, and spill-to-disk."
+    },
+    {
+      "id": "replication_channels",
+      "name": "Replication & Logical Decoding Channels",
+      "paths": [
+        "src/gausskernel/storage/replication/walsender.cpp",
+        "src/gausskernel/storage/replication/datasender.cpp",
+        "src/gausskernel/storage/replication/walreceiver.cpp",
+        "src/gausskernel/storage/replication/datareceiver.cpp",
+        "src/gausskernel/storage/replication/libpqwalreceiver.cpp",
+        "src/gausskernel/storage/replication/shared_storage_walreceiver.cpp",
+        "src/gausskernel/storage/replication/subscription_walreceiver.cpp",
+        "src/gausskernel/storage/replication/basebackup.cpp",
+        "src/gausskernel/storage/replication/logical",
+        "src/bin/pg_basebackup"
+      ],
+      "hint": "Protocol framing, message length caps, payload bounds checks, slot cleanup, and disconnect/timeout error paths are symmetric across sender/receiver and physical/logical/shared-storage channels."
+    },
+    {
+      "id": "shared_storage_dms_dss_dcf",
+      "name": "Shared Storage & Consensus (DMS / DSS / DDES / DCF)",
+      "paths": [
+        "src/gausskernel/ddes",
+        "src/gausskernel/storage/dss",
+        "src/gausskernel/storage/xlog_share_storage",
+        "src/gausskernel/storage/buffer",
+        "src/gausskernel/storage/replication/ss_cluster_replication.cpp"
+      ],
+      "hint": "DMS buffer ownership/reform, DSS IO paths, and DCF consensus hooks share cluster-wide state invariants, reform failover recovery, and PGPROC/logic-TID indexing assumptions."
+    },
+    {
+      "id": "cstore_compression",
+      "name": "CStore & HTAP Compression / Encoding Decoders",
+      "paths": [
+        "src/gausskernel/storage/cstore/compression",
+        "src/gausskernel/storage/cstore",
+        "src/gausskernel/storage/htap"
+      ],
+      "hint": "RLE/repeat, Delta, Dictionary (DicCoder/StringCoder), LZ4/Zlib/Zstd, Numeric/Int/String encoders and decoders share integer width (uint16 vs uint32), CU row-count caps (60k vs >65k), and decompression boundary assumptions."
+    },
+    {
+      "id": "threadpool_session_guc",
+      "name": "Multi-Thread / ThreadPool / Session / Instance / GUC State Isolation",
+      "paths": [
+        "src/common/backend/utils/misc/guc.cpp",
+        "src/common/backend/utils/misc/guc",
+        "src/common/backend/utils/misc/guc-file.l",
+        "src/gausskernel/process/threadpool",
+        "src/gausskernel/process/globalplancache",
+        "src/gausskernel/process/postmaster",
+        "src/common/backend/utils/init/postinit.cpp"
+      ],
+      "hint": "openGauss/GaussDB is multi-threaded (unlike multi-process PostgreSQL). Audit races between g_instance (shared), u_sess (session), and t_thrd (worker thread) during thread init, SIGHUP reload, assign_hook/check_hook side-effects, session switch, and GPC sharing."
+    },
+    {
+      "id": "ddl_expression_privilege",
+      "name": "DDL, Catalog, Expressions & Privilege Resolution",
+      "paths": [
+        "src/common/backend/catalog",
+        "src/gausskernel/optimizer/commands",
+        "src/gausskernel/optimizer/rewrite",
+        "src/gausskernel/optimizer/prep",
+        "src/gausskernel/optimizer/util/clauses.cpp"
+      ],
+      "hint": "Fixes to owner/privilege/search_path/expression walkers (FuncExpr vs OpExpr/ScalarArrayOpExpr/CoerceViaIO) and raw-vs-planned expression surfaces often have siblings across index, tablecmds, trigger, view, matview, and online_ddl."
+    },
+    {
+      "id": "partition_online_ddl",
+      "name": "Partitioning & Online DDL Operations",
+      "paths": [
+        "src/gausskernel/optimizer/commands/online_ddl",
+        "src/gausskernel/optimizer/commands/tablecmds.cpp",
+        "src/gausskernel/optimizer/commands/indexcmds.cpp",
+        "src/common/backend/utils/cache/partcache.cpp"
+      ],
+      "hint": "Merge/Split/Exchange/Truncate partition and online DDL delta-log replay share partition-lock ordering, metadata invalidation, and missing-return/error-handling symmetry."
+    },
+    {
+      "id": "transaction_locks_ipc",
+      "name": "Transaction Manager, LWLock, Heavyweight Locks & IPC",
+      "paths": [
+        "src/gausskernel/storage/access/transam",
+        "src/gausskernel/storage/lmgr",
+        "src/gausskernel/storage/ipc",
+        "src/gausskernel/storage/buffer"
+      ],
+      "hint": "2PC prepare/commit/abort, subtransaction rollback, LWLock acquire/release pairing, and latch ordering across PG_TRY/PG_CATCH and standby recovery."
+    }
+  ],
+  "lifecycle_checklists": [
+    "Axis 0: Does the seed fix itself have an equivalent bypass channel (assign_hook, check_hook, OpExpr, inline rewrite)?",
+    "Normal return path vs PG_TRY / PG_CATCH / ereport(ERROR) siglongjmp path",
+    "Commit path vs Transaction Abort / SubTransaction Abort / PortalDrop / Rescan / Reset path",
+    "Primary write path vs Standby XLog Redo / Undo / Crash Recovery / DMS Reform path",
+    "Single-node (DN) path vs Distributed (#ifdef ENABLE_MULTIPLE_NODES, CN/DN) path",
+    "Non-threadpool path vs ThreadPool session attach/detach/reuse path",
+    "HashTable/Cache insert vs overwrite, rename, remove, and MemoryContextDelete order"
+  ]
+}

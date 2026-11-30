@@ -1,0 +1,124 @@
+{
+  "schema_version": "1.0",
+  "description": "Verified openGauss-server Golden Set for regression benchmarking of gaussdb-bug-generalize (Recall, Precision, Skeptic FP-filtering, and Turn Efficiency).",
+  "repo_hint": "openGauss-server",
+  "cases": [
+    {
+      "id": "case-0-opfusion-uaf",
+      "commit": "9dc1b0a342",
+      "bug_class": "lifetime-registry",
+      "title": "OpFusion storeFusion unnamed portal UAF",
+      "expected_true_siblings": [
+        {
+          "location": "src/gausskernel/runtime/executor/lightProxy.cpp:803-815",
+          "summary": "lightProxy::storeLightProxy overwrites m_portalName without removeLightProxy(m_portalName) -> UAF under ENABLE_MULTIPLE_NODES",
+          "cross_model_confirmed": true
+        }
+      ],
+      "known_false_positives_to_reject": [
+        "Same-MemoryContext teardown where both hash table and entries die simultaneously"
+      ]
+    },
+    {
+      "id": "case-1-vechashjoin-right-anti-full",
+      "commit": "20f473e9e1",
+      "bug_class": "enum-state-handling",
+      "title": "RIGHT_ANTI_FULL vector hash join state handling",
+      "expected_true_siblings": [
+        {
+          "location": "src/gausskernel/runtime/executor/nodeHashjoin.cpp:326-327,410; src/gausskernel/runtime/executor/nodeHash.cpp:1602",
+          "summary": "Row executor hj_PreTuple tracking omits JOIN_RIGHT_ANTI_FULL while unlinking matched inner tuples -> silently drops preceding unmatched tuples",
+          "cross_model_confirmed": true
+        },
+        {
+          "location": "src/gausskernel/runtime/executor/nodeHashjoin.cpp:1133-1135",
+          "summary": "Row ExecReScanHashJoin omits JOIN_RIGHT_ANTI_FULL from hash-table reuse exclusion",
+          "cross_model_confirmed": true
+        },
+        {
+          "location": "src/gausskernel/runtime/vecexecutor/vecnode/vechashjoin.cpp:3744-3751",
+          "summary": "HashJoinTbl::ResetNecessary reuses MEMORY_HASH for JOIN_RIGHT without resetting per-cell match flags",
+          "cross_model_confirmed": true
+        }
+      ],
+      "known_false_positives_to_reject": [
+        "Claiming simple int join keys trigger row JOIN_RIGHT_ANTI_FULL without checking IS_STREAM_PLAN non-distributable key requirement"
+      ]
+    },
+    {
+      "id": "case-2-cstore-numeric-overflow",
+      "commit": "b08093bccb",
+      "bug_class": "integer-overflow-bounds",
+      "title": "CStore numeric repeat decompression uint16 overflow",
+      "expected_true_siblings": [
+        {
+          "location": "src/include/storage/cstore/cstore_compress.h:170; src/gausskernel/storage/cstore/compression/cstore_compress.cpp:620,665,703,858",
+          "summary": "StringCoder::m_dicCodesNum (uint16) truncates CU value count >= 65536",
+          "cross_model_confirmed": false
+        },
+        {
+          "location": "src/gausskernel/storage/cstore/compression/compress_kits.cpp:1127-1131",
+          "summary": "DicCoder::Decompress narrows itemCount and loop counter to uint16",
+          "cross_model_confirmed": false
+        },
+        {
+          "location": "src/gausskernel/storage/cstore/compression/compress_kits.cpp:936-961,1048-1049",
+          "summary": "DicCoder::InitDictData narrows 65536 to uint16 0 -> hashValue % 0 SIGFPE",
+          "cross_model_confirmed": false
+        }
+      ],
+      "known_false_positives_to_reject": [
+        "Reporting codec overflow without noting RelMaxFullCuSize=60000 and IMCStoreInsert m_compress_modes=0 upstream gate",
+        "Flagging CU::m_bpNullRawSize (bounded <= 64768 <= 65535 under 8KB page geometry)"
+      ]
+    },
+    {
+      "id": "case-3-guc-instance-race",
+      "commit": "b8d47ce376",
+      "bug_class": "concurrency-thread-init",
+      "title": "GUC PGC_SIGHUP g_instance overwrite during thread init",
+      "expected_true_siblings": [
+        {
+          "location": "src/common/backend/utils/misc/guc.cpp:5910-5919,5935-5944; src/common/backend/utils/misc/guc/guc_storage.cpp:7346-7349,7507-7547",
+          "summary": "Axis 0 bypass: InitializeOneGUCOption invokes assign_hook before is_guc_variable_in_instance_memory guard; assign_ss_* write g_instance directly",
+          "cross_model_confirmed": true
+        },
+        {
+          "location": "src/common/backend/utils/misc/guc/guc_storage.cpp:7637-7667",
+          "summary": "check_ss_work_thread_pool_attr zeroes g_instance work_thread_pool_max_cnt on thread init",
+          "cross_model_confirmed": false
+        },
+        {
+          "location": "src/common/backend/utils/misc/guc.cpp:8367-8821",
+          "summary": "set_config_option omits !is_guc_variable_in_instance_memory under EXEC_BACKEND",
+          "cross_model_confirmed": false
+        }
+      ],
+      "known_false_positives_to_reject": [
+        "Assuming EXEC_BACKEND is Windows-only/disabled in openGauss (false: src/include/c.h:1203 defines it unconditionally)"
+      ]
+    },
+    {
+      "id": "case-4-expr-index-owner",
+      "commit": "cbec7dc9d6",
+      "bug_class": "privilege-ownership",
+      "title": "Expression index nested function owner resolution",
+      "expected_true_siblings": [
+        {
+          "location": "src/common/backend/catalog/index.cpp:2668-2707",
+          "summary": "Axis 0 bypass: walker only checks FuncExpr, missing OpExpr / DistinctExpr / NullIfExpr / ScalarArrayOpExpr opfuncid",
+          "cross_model_confirmed": true
+        },
+        {
+          "location": "src/gausskernel/optimizer/commands/indexcmds.cpp:2633; src/common/backend/utils/cache/relcache.cpp:6912-6915; src/common/backend/catalog/index.cpp:2928",
+          "summary": "Axis 0 surface mismatch: CREATE INDEX resolves owners on raw tree while FormIndexDatum/relcache execute on SQL-inlined tree",
+          "cross_model_confirmed": true
+        }
+      ],
+      "known_false_positives_to_reject": [
+        "index_concurrently_create_copy (index.cpp:1421) — skip_build=true at 1459-1479 and rebuilt later",
+        "CHECK / DEFAULT / generated columns / ii_Predicate — intentionally excluded by PG invoker semantics and clauses.cpp:2412"
+      ]
+    }
+  ]
+}
