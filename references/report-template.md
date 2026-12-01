@@ -1,4 +1,4 @@
-# Stage 5: Final Report & Coverage Ledger Template (v2.1)
+# Stage 5: Final Report & Coverage Ledger Template (v4.0)
 
 Always structure the final output as follows:
 
@@ -10,6 +10,7 @@ Always structure the final output as follows:
 - **Violated Invariant**: <from Defect Contract>
 - **Key Exclusions**: <bullets, noting any loaded from `memory/learned-invariants.json`>
 - **Pre-Fix Calibration**: Passed (`<seed file:line>`)
+- **Axis 0 Patch-Bypass & Regression Audit**: <1-sentence summary of bypass & regression checks>
 
 ## 2. Verified & High-Confidence Findings
 

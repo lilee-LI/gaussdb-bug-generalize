@@ -1,10 +1,11 @@
 {
-  "schema_version": "3.0",
-  "description": "GaussDB / openGauss C++ kernel architectural symmetry map (v3.0). Extend whenever new storage engines, distributed components, or execution paths are added.",
+  "schema_version": "4.0",
+  "description": "GaussDB / openGauss C++ kernel architectural symmetry map (v4.0). Extend whenever new storage engines, distributed components, or execution paths are added.",
   "families": [
     {
       "id": "storage_engines",
       "name": "Table Storage Engines (Astore / Ustore / Cstore / MOT / HBStore)",
+      "related_families": ["ustore_undo_recycle", "btree_index_family", "transaction_locks_ipc"],
       "paths": [
         "src/gausskernel/storage/access/heap",
         "src/gausskernel/storage/access/ustore",
@@ -29,6 +30,7 @@
     {
       "id": "btree_index_family",
       "name": "B-Tree & Secondary Index Families",
+      "related_families": ["shared_storage_dms_dss_dcf", "threadpool_session_guc", "transaction_locks_ipc"],
       "paths": [
         "src/gausskernel/storage/access/nbtree",
         "src/gausskernel/storage/access/ubtree",
@@ -45,6 +47,7 @@
     {
       "id": "execution_engines",
       "name": "Execution Engines (Row Executor / Vectorized / OpFusion / LightProxy / Codegen)",
+      "related_families": ["join_operators", "threadpool_session_guc"],
       "paths": [
         "src/gausskernel/runtime/executor",
         "src/gausskernel/runtime/vecexecutor",
@@ -78,6 +81,7 @@
     {
       "id": "replication_channels",
       "name": "Replication & Logical Decoding Channels",
+      "related_families": ["wlm_internode_protocol"],
       "paths": [
         "src/gausskernel/storage/replication/walsender.cpp",
         "src/gausskernel/storage/replication/datasender.cpp",
@@ -134,6 +138,7 @@
     {
       "id": "ddl_expression_privilege",
       "name": "DDL, Catalog, Expressions & Privilege Resolution",
+      "related_families": ["htap_imcs_ddl", "partition_online_ddl", "job_scheduler_events"],
       "paths": [
         "src/common/backend/catalog",
         "src/gausskernel/optimizer/commands",
@@ -161,13 +166,15 @@
         "src/gausskernel/storage/access/transam",
         "src/gausskernel/storage/lmgr",
         "src/gausskernel/storage/ipc",
-        "src/gausskernel/storage/buffer"
+        "src/gausskernel/storage/buffer",
+        "src/common/backend/utils/resowner/resowner.cpp"
       ],
       "hint": "2PC prepare/commit/abort, subtransaction rollback, LWLock acquire/release pairing, and latch ordering across PG_TRY/PG_CATCH and standby recovery."
     },
     {
       "id": "job_scheduler_events",
       "name": "DBE_SCHEDULER, Job Manager, Credentials & SQL Events",
+      "related_families": ["external_command_exec", "fenced_udf_admin_builtins"],
       "paths": [
         "src/common/backend/catalog/gs_job_attribute.cpp",
         "src/common/backend/catalog/gs_job_argument.cpp",
@@ -181,6 +188,7 @@
     {
       "id": "wlm_internode_protocol",
       "name": "WLM, Pooler & Inter-Node Binary Protocol Parsers",
+      "related_families": ["replication_channels"],
       "paths": [
         "src/gausskernel/cbb/workload",
         "src/common/backend/pgxc_single/pool",
@@ -192,10 +200,11 @@
     {
       "id": "htap_imcs_ddl",
       "name": "HTAP / IMCStore & DDL Pass-Ordering Guards",
+      "related_families": ["ddl_expression_privilege", "cstore_compression"],
       "paths": [
         "src/gausskernel/storage/htap",
         "src/gausskernel/optimizer/commands/tablecmds.cpp",
-        "src/common/backend/utils/misc/reloptions.cpp",
+        "src/gausskernel/storage/access/common/reloptions.cpp",
         "src/gausskernel/storage/access/transam/xact.cpp"
       ],
       "hint": "ATController runs ATPrepCmd guards in Phase 1 before executing Phase 2 passes in ascending order (AT_PASS_ADD_CONSTR=7 precedes AT_PASS_MISC=9); DDL guards checking RelHasImcs or reloptions ('collate') must hold across multi-subcommand composition and reloption setters."
@@ -203,6 +212,7 @@
     {
       "id": "fenced_udf_admin_builtins",
       "name": "Fenced UDF, Admin Builtins & Upgrade-vs-Initdb ACLs",
+      "related_families": ["external_command_exec", "ddl_expression_privilege"],
       "paths": [
         "src/gausskernel/process/postmaster/fencedudf.cpp",
         "src/common/backend/utils/adt/misc.cpp",
@@ -211,6 +221,23 @@
         "src/include/catalog/upgrade_sql"
       ],
       "hint": "pg_catalog builtins default to PUBLIC EXECUTE on fresh initdb clusters; destructive branches (kill/popen/system/signal/xlog) must enforce runtime superuser()/role checks, and upgrade-SQL REVOKEs must stay consistent with initdb/read-only monitoring branches."
+    },
+    {
+      "id": "external_command_exec",
+      "name": "External Process / Shell Command Execution (system / popen / execvp)",
+      "related_families": ["job_scheduler_events", "fenced_udf_admin_builtins"],
+      "paths": [
+        "src/gausskernel/process/job/gs_job_manager.cpp",
+        "src/gausskernel/process/postmaster/fencedudf.cpp",
+        "src/common/backend/catalog/pg_proc.cpp",
+        "src/common/backend/tsearch/ts_utils.cpp",
+        "src/gausskernel/process/postmaster/pgarch.cpp",
+        "src/gausskernel/storage/access/transam/xlog.cpp",
+        "src/gausskernel/process/postmaster/twophasecleaner.cpp",
+        "src/gausskernel/process/postmaster/postmaster.cpp",
+        "src/gausskernel/process/threadpool/threadpool_controler.cpp"
+      ],
+      "hint": "Shell metacharacter escaping, popen/system vs fork+execvp argv isolation, and sibling SQL/interpreter serialization paths for user-supplied action/path/argument strings."
     }
   ],
   "lifecycle_checklists": [

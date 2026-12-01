@@ -22,7 +22,7 @@
       "id": "INV-003",
       "subsystems": ["cstore_compression", "storage_engines"],
       "statement": "Standard disk CStore caps max_batchrow at RelMaxFullCuSize = 60,000, and HTAP IMCStoreInsert currently hardcodes m_compress_modes = 0 (COMPRESS_NO). Codec bugs requiring >60,000 or >=65,536 rows per CU share this upstream runtime gate.",
-      "evidence": "src/common/backend/utils/misc/reloptions.cpp:222-225; src/gausskernel/storage/htap/imcstore_insert.cpp:66",
+      "evidence": "src/gausskernel/storage/access/common/reloptions.cpp:222-225; src/gausskernel/storage/htap/imcstore_insert.cpp:66",
       "impact": "reachability-gate",
       "added_at": "2026-11-30"
     },
@@ -69,8 +69,8 @@
     {
       "id": "INV-009",
       "subsystems": ["replication_channels"],
-      "statement": "enable_mix_replication is force-disabled in openGauss (variable.cpp:711-721) making WalDataRcvReceive dead code; pq_copymsgbytes validates datalen >= 0 and remaining cursor bytes before copying.",
-      "evidence": "src/common/backend/utils/misc/variable.cpp:711-721; src/common/backend/libpq/pqformat.cpp:597-599",
+      "statement": "enable_mix_replication is force-disabled in openGauss (variable.cpp:711-721) making WalDataRcvReceive dead code; pq_copymsgbytes validates datalen >= 0 and remaining cursor bytes ONLY when called — it does NOT protect callers that invoke palloc(len) or palloc(len + 1) BEFORE pq_copymsgbytes (always verify check-before-alloc ordering and uint32 len+1 wrap).",
+      "evidence": "src/gausskernel/optimizer/commands/variable.cpp:711-721; src/common/backend/libpq/pqformat.cpp:597-599",
       "impact": "skeptic-exemption",
       "added_at": "2026-12-01"
     },
@@ -104,6 +104,38 @@
       "statement": "ATController evaluates all ATPrepCmd guards in Phase 1 before executing Phase 2 passes in ascending order (AT_PASS_DROP=0 ... AT_PASS_ADD_CONSTR=7 [AT_Imcstored] ... AT_PASS_MISC=9 [AT_SetCharsetCollate/AT_ConvertCharset]); IMCS descriptors are shared-memory-only (empty on restart, no IMCU read path without a descriptor).",
       "evidence": "src/include/commands/tablecmds.h:48-60; src/gausskernel/optimizer/commands/tablecmds.cpp:8493-8503,9247; src/gausskernel/storage/htap/imcs_hash_table.cpp:74-98",
       "impact": "build-fact",
+      "added_at": "2026-12-01"
+    },
+    {
+      "id": "INV-014",
+      "subsystems": ["replication_channels"],
+      "statement": "pq_getmessage(s, maxlen) compares maxlen against the full 4-byte length word (body cap = maxlen - 4); PQputCopyData emits one unsplit 'd' CopyData frame; dummyStandbyMode is assigned only under #ifdef ENABLE_MULTIPLE_NODES.",
+      "evidence": "src/common/backend/libpq/pqcomm.cpp:1525-1530; src/common/interfaces/libpq/fe-exec.cpp:2665-2669; src/gausskernel/process/postmaster/postmaster.cpp:2159-2164",
+      "impact": "build-fact",
+      "added_at": "2026-12-01"
+    },
+    {
+      "id": "INV-015",
+      "subsystems": ["btree_index_family", "shared_storage_dms_dss_dcf", "transaction_locks_ipc"],
+      "statement": "WorkerThreadAmI() returns true only for WORKER or THREADPOOL_WORKER (excluding DMS_WORKER); ResourceOwnerRelease(RESOURCE_RELEASE_BEFORE_LOCKS) drains owner->nbuffers cleanly so cleanup reuse is benign for buffer pins.",
+      "evidence": "src/include/knl/knl_thread.h:3687-3690; src/common/backend/utils/resowner/resowner.cpp:324-328",
+      "impact": "skeptic-exemption",
+      "added_at": "2026-12-01"
+    },
+    {
+      "id": "INV-016",
+      "subsystems": ["btree_index_family", "shared_storage_dms_dss_dcf"],
+      "statement": "BtRootbufCacheBeginRevoke waits only on activeBorrowers (never cachedPins); g_btRootbufGuards[] is process-static and revoking != 0 guards are exempt from victim recycling.",
+      "evidence": "src/gausskernel/storage/access/nbtree/nbtpage.cpp:1004-1006,1175-1177",
+      "impact": "build-fact",
+      "added_at": "2026-12-01"
+    },
+    {
+      "id": "INV-017",
+      "subsystems": ["job_scheduler_events", "external_command_exec"],
+      "statement": "JOB_WORKER runs as a forked process with SIGCHLD=SIG_DFL (making fork() safe inside job workers); create_credential_internal requires superuser() with no alter-credential path.",
+      "evidence": "src/gausskernel/process/job/job_worker.cpp:120; src/common/backend/catalog/gs_job_attribute.cpp:666-673",
+      "impact": "skeptic-exemption",
       "added_at": "2026-12-01"
     }
   ]

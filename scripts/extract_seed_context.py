@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """
-Deterministic seed-context extractor (v3.0) for gaussdb-bug-generalize skill.
+Deterministic seed-context extractor (v4.0) for gaussdb-bug-generalize skill.
 Zero third-party dependencies (Python 3 stdlib only).
 
-Upgrades in v3.0:
-- Filters #ifdef / build-flag / error-code macro noise (ENABLE_*, USE_*, HAVE_*, PGXC,
-  ERRCODE_*, MOD_*) from top_diff_identifiers and caller_cooccurrence unless no domain
-  symbols exist.
-- Adds anchors.fallback_body_identifiers for tiny/1-line diffs (e.g. `+ return true;`)
-  by inspecting the modified function body around the hunk.
-- Embeds pre_fix_calibration_snippets (pre-fix code around top substantive hunks) so
-  Stage 1 calibration needs zero extra git-show calls.
-- Embeds matched_invariants from memory/learned-invariants.json (--with-invariants default
-  True) so Stage 0 completes in ONE single command.
+Upgrades in v4.0:
+- Balanced multi-file diff budgeting (--max-diff-lines default 360) + file_diff_stats so
+  every changed file stays visible on multi-file commits.
+- Round-robin multi-file pre_fix_calibration_snippets (up to 6) & same_file_sibling_functions
+  (up to 20 across 6 source files ordered by hunk count).
+- Excludes generic PG/C helpers (u_sess, StringInfo*, appendStringInfo*) and static internal
+  helpers from caller_cooccurrence so external-call queries yield high-signal callers.
+- Resolves 1-hop related_symmetry_families from kernel-symmetry-map.json for Axis D.
+
+Retains v3.0 capabilities: macro/comment/string filtering, fallback_body_identifiers for
+1-line diffs, matched_invariants (--with-invariants default True), and --out.
 """
 
 import argparse
@@ -41,6 +42,15 @@ CPP_STOPWORDS = {
     "reinterpret_cast", "dynamic_cast", "strlen", "strcmp", "strcasecmp", "pg_strcasecmp",
     "pfree", "pfree_ext", "palloc", "palloc0", "memcpy_s", "memset_s", "securec_check",
     "ifdef", "ifndef", "endif", "define", "undef", "defined", "elif",
+    "u_sess", "g_instance", "t_thrd", "StringInfoData", "StringInfo", "initStringInfo",
+    "appendStringInfo", "appendStringInfoString", "appendStringInfoChar",
+    "appendBinaryStringInfo", "resetStringInfo", "buffer", "data", "entry", "entries",
+    "reason", "detail", "close", "pid_t", "len", "size", "count", "index", "result",
+    "ret", "status", "temp", "tmp", "info", "path", "file", "line", "str", "buf", "ptr",
+    "val", "key", "arg", "args", "num", "oid", "rel", "relid", "relOid", "curr", "next",
+    "prev", "head", "tail", "start", "end", "begin", "finish", "check", "valid",
+    "invalid", "error", "warn", "debug", "log", "msg", "item", "elem", "slot", "idx",
+    "pos", "off", "offset", "rc", "res", "out", "in",
 }
 
 CONTROL_KEYWORDS = {"if", "for", "while", "switch", "catch", "else", "return", "sizeof", "defined"}
@@ -104,6 +114,37 @@ def match_symmetry_families(changed_files: list[str], sym_map: dict, repo: str) 
                 "existing_sibling_paths": existing_siblings,
             })
     return matched
+
+
+def find_related_symmetry_families(matched_families: list[dict], sym_map: dict, repo: str) -> list[dict]:
+    """Resolve 1-hop related_families from matched symmetry families for Axis D."""
+    matched_ids = {m["id"] for m in matched_families}
+    fam_by_id = {f["id"]: f for f in sym_map.get("families", []) if "id" in f}
+    seen_related: set[str] = set()
+    related: list[dict] = []
+
+    for m in matched_families:
+        src_fam = fam_by_id.get(m["id"], {})
+        for rel_id in src_fam.get("related_families", []):
+            if rel_id in matched_ids or rel_id in seen_related:
+                continue
+            rel_fam = fam_by_id.get(rel_id)
+            if not rel_fam:
+                continue
+            seen_related.add(rel_id)
+            all_paths = [
+                p.replace("\\", "/")
+                for p in (rel_fam.get("paths", []) + rel_fam.get("sibling_files", []))
+            ]
+            existing = [tp for tp in all_paths if (Path(repo) / tp).exists()]
+            related.append({
+                "id": rel_fam["id"],
+                "name": rel_fam["name"],
+                "hint": rel_fam["hint"],
+                "triggered_by": m["id"],
+                "existing_sibling_paths": existing,
+            })
+    return related
 
 
 def query_matched_invariants(skill_dir: Path, matched_families: list[dict], changed_files: list[str]) -> list[dict]:
@@ -221,12 +262,17 @@ def detect_added_func_def(code_line: str) -> str | None:
     return raw_name
 
 
+def is_static_decl(code_line: str) -> bool:
+    return bool(re.match(r"^\s*static\b", code_line))
+
+
 def finalize_hunk(
     hunk: dict | None,
     hunk_spans: list[dict],
     hunk_funcs: list[str],
     added_func_names: list[str],
     header_func_names: list[str],
+    static_func_names: set[str],
     hunk_diff_snippets: list[dict],
 ) -> None:
     if hunk is None or not hunk["has_substantive_code"]:
@@ -238,24 +284,31 @@ def finalize_hunk(
         "old_start": hunk["old_start"],
         "old_end": hunk["old_end"],
         "enclosing_header": hunk["enclosing_header"],
+        "substantive_lines": hunk["substantive_lines"],
     })
-    if len(hunk_diff_snippets) < 4 and hunk["diff_lines"]:
+    if len(hunk_diff_snippets) < 12 and hunk["diff_lines"]:
         hunk_diff_snippets.append({
             "file": hunk["file"],
             "old_range": f"{hunk['old_start']}-{hunk['old_end']}",
             "enclosing_header": hunk["enclosing_header"],
+            "substantive_lines": hunk["substantive_lines"],
             "lines": hunk["diff_lines"][:20],
         })
     sig = hunk["enclosing_header"]
     if sig and sig not in hunk_funcs:
         hunk_funcs.append(sig)
-    for fn in hunk["added_funcs"]:
+    for fn, is_stat in hunk["added_funcs"]:
         if fn not in added_func_names:
             added_func_names.append(fn)
+        if is_stat:
+            static_func_names.add(fn)
     if sig and not hunk["added_funcs"]:
         fn = extract_func_name_from_sig(sig)
-        if fn and fn not in header_func_names:
-            header_func_names.append(fn)
+        if fn:
+            if fn not in header_func_names:
+                header_func_names.append(fn)
+            if is_static_decl(sig):
+                static_func_names.add(fn)
 
 
 def extract_anchors_and_spans(diff_text: str) -> tuple[dict, list[dict], list[dict]]:
@@ -264,6 +317,7 @@ def extract_anchors_and_spans(diff_text: str) -> tuple[dict, list[dict], list[di
     hunk_diff_snippets: list[dict] = []
     added_func_names: list[str] = []
     header_func_names: list[str] = []
+    static_func_names: set[str] = set()
     domain_tokens: collections.Counter[str] = collections.Counter()
     macro_tokens: collections.Counter[str] = collections.Counter()
 
@@ -274,7 +328,10 @@ def extract_anchors_and_spans(diff_text: str) -> tuple[dict, list[dict], list[di
 
     for line in diff_text.splitlines():
         if line.startswith("+++ b/"):
-            finalize_hunk(current_hunk, hunk_spans, hunk_funcs, added_func_names, header_func_names, hunk_diff_snippets)
+            finalize_hunk(
+                current_hunk, hunk_spans, hunk_funcs,
+                added_func_names, header_func_names, static_func_names, hunk_diff_snippets,
+            )
             current_hunk = None
             current_file = line[6:].strip()
             in_block_comment_plus = False
@@ -282,7 +339,10 @@ def extract_anchors_and_spans(diff_text: str) -> tuple[dict, list[dict], list[di
         elif line.startswith("--- "):
             continue
         elif line.startswith("@@"):
-            finalize_hunk(current_hunk, hunk_spans, hunk_funcs, added_func_names, header_func_names, hunk_diff_snippets)
+            finalize_hunk(
+                current_hunk, hunk_spans, hunk_funcs,
+                added_func_names, header_func_names, static_func_names, hunk_diff_snippets,
+            )
             in_block_comment_plus = False
             in_block_comment_minus = False
             m = re.match(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@\s*(.*)$", line)
@@ -299,6 +359,7 @@ def extract_anchors_and_spans(diff_text: str) -> tuple[dict, list[dict], list[di
                     "old_end": old_start + max(old_len, 1) - 1,
                     "enclosing_header": m.group(5).strip(),
                     "has_substantive_code": False,
+                    "substantive_lines": 0,
                     "added_funcs": [],
                     "diff_lines": [],
                 }
@@ -319,10 +380,11 @@ def extract_anchors_and_spans(diff_text: str) -> tuple[dict, list[dict], list[di
             stripped = cleaned.strip()
             if stripped and stripped not in {"}", "{", "};"}:
                 current_hunk["has_substantive_code"] = True
+                current_hunk["substantive_lines"] += 1
                 if is_add:
                     added_fn = detect_added_func_def(cleaned)
-                    if added_fn and added_fn not in current_hunk["added_funcs"]:
-                        current_hunk["added_funcs"].append(added_fn)
+                    if added_fn and all(existing != added_fn for existing, _ in current_hunk["added_funcs"]):
+                        current_hunk["added_funcs"].append((added_fn, is_static_decl(cleaned)))
                 for tok in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{3,}\b", cleaned):
                     if tok in CPP_STOPWORDS or tok in CONTROL_KEYWORDS:
                         continue
@@ -337,7 +399,10 @@ def extract_anchors_and_spans(diff_text: str) -> tuple[dict, list[dict], list[di
                 _, in_block_comment_plus = strip_comments_and_strings(line[1:], in_block_comment_plus)
                 in_block_comment_minus = in_block_comment_plus
 
-    finalize_hunk(current_hunk, hunk_spans, hunk_funcs, added_func_names, header_func_names, hunk_diff_snippets)
+    finalize_hunk(
+        current_hunk, hunk_spans, hunk_funcs,
+        added_func_names, header_func_names, static_func_names, hunk_diff_snippets,
+    )
 
     modified_funcs: list[str] = []
     for fn in added_func_names + header_func_names:
@@ -351,9 +416,10 @@ def extract_anchors_and_spans(diff_text: str) -> tuple[dict, list[dict], list[di
     anchors = {
         "hunk_headers": hunk_funcs[:20],
         "modified_function_names": modified_funcs[:12],
+        "static_function_names": [fn for fn in modified_funcs if fn in static_func_names][:12],
         "top_diff_identifiers": top_ids,
     }
-    return anchors, hunk_spans[:30], hunk_diff_snippets
+    return anchors, hunk_spans[:40], hunk_diff_snippets
 
 
 def extract_fallback_body_identifiers(repo: str, hunk_spans: list[dict]) -> list[str]:
@@ -384,14 +450,59 @@ def extract_fallback_body_identifiers(repo: str, hunk_spans: list[dict]) -> list
     return [tok for tok, _ in counts.most_common(8)]
 
 
+def _round_robin_by_file(items: list[dict], file_order: list[str], limit: int) -> list[dict]:
+    """Select up to `limit` items round-robin across distinct files following `file_order`."""
+    buckets: dict[str, list[dict]] = collections.defaultdict(list)
+    for item in items:
+        buckets[item["file"].replace("\\", "/")].append(item)
+
+    ordered_files = [f for f in file_order if buckets.get(f)]
+    for f in buckets:
+        if f not in ordered_files:
+            ordered_files.append(f)
+
+    picked: list[dict] = []
+    while len(picked) < limit and any(buckets[f] for f in ordered_files):
+        for f in ordered_files:
+            if buckets[f] and len(picked) < limit:
+                picked.append(buckets[f].pop(0))
+    return picked
+
+
+def _rank_files_by_weight(changed_files: list[str], hunk_spans: list[dict]) -> list[str]:
+    """Rank changed files prioritizing C/C++ sources and substantive hunk weight."""
+    weights: collections.Counter[str] = collections.Counter()
+    for sp in hunk_spans:
+        f = sp["file"].replace("\\", "/")
+        weights[f] += max(1, sp.get("substantive_lines", 1))
+    all_files = []
+    for cf in changed_files:
+        nf = cf.replace("\\", "/")
+        if nf not in all_files:
+            all_files.append(nf)
+    for sp in hunk_spans:
+        nf = sp["file"].replace("\\", "/")
+        if nf not in all_files:
+            all_files.append(nf)
+
+    def sort_key(f: str) -> tuple[int, int]:
+        is_cpp = 1 if f.endswith((".c", ".cpp", ".cc")) else 0
+        return (-is_cpp, -weights.get(f, 0))
+
+    return sorted(all_files, key=sort_key)
+
+
 def extract_pre_fix_calibration_snippets(
     repo: str,
     commit_sha: str | None,
+    changed_files: list[str],
     hunk_spans: list[dict],
     hunk_diff_snippets: list[dict],
 ) -> list[dict]:
-    """Provide pre-fix source snippets around substantive hunks for Stage 1 calibration."""
+    """Provide pre-fix source snippets distributed round-robin across substantive changed files."""
+    file_order = _rank_files_by_weight(changed_files, hunk_spans)
     if not commit_sha:
+        selected = _round_robin_by_file(hunk_diff_snippets, file_order, limit=6)
         return [
             {
                 "file": item["file"],
@@ -399,12 +510,13 @@ def extract_pre_fix_calibration_snippets(
                 "source": "diff_hunk_context",
                 "snippet": "\n".join(ln for ln in item["lines"] if not ln.startswith("+")),
             }
-            for item in hunk_diff_snippets[:4]
+            for item in selected
         ]
 
+    selected_spans = _round_robin_by_file(hunk_spans, file_order, limit=6)
     snippets: list[dict] = []
     cached_files: dict[str, list[str] | None] = {}
-    for sp in hunk_spans[:4]:
+    for sp in selected_spans:
         rel = sp["file"]
         if rel not in cached_files:
             try:
@@ -428,9 +540,15 @@ def extract_pre_fix_calibration_snippets(
     return snippets
 
 
-def find_same_file_siblings(repo: str, changed_files: list[str], modified_funcs: list[str]) -> list[dict]:
-    """Find up to 15 sibling function signatures in the modified source files."""
-    src_files = [f.replace("\\", "/") for f in changed_files if f.endswith((".c", ".cpp", ".cc"))][:4]
+def find_same_file_siblings(
+    repo: str,
+    changed_files: list[str],
+    modified_funcs: list[str],
+    hunk_spans: list[dict] | None = None,
+) -> list[dict]:
+    """Find up to 20 sibling function signatures balanced round-robin across up to 6 source files."""
+    ranked = _rank_files_by_weight(changed_files, hunk_spans or [])
+    src_files = [f for f in ranked if f.endswith((".c", ".cpp", ".cc"))][:6]
     if not src_files:
         return []
 
@@ -444,7 +562,7 @@ def find_same_file_siblings(repo: str, changed_files: list[str], modified_funcs:
             prefixes.add(m.group(1).lower())
 
     mod_set = set(modified_funcs)
-    siblings: list[dict] = []
+    all_candidates: list[dict] = []
     seen: set[tuple[str, str]] = set()
 
     for rel in src_files:
@@ -471,15 +589,14 @@ def find_same_file_siblings(repo: str, changed_files: list[str], modified_funcs:
             file_candidates.append((score, fname, idx, line.strip()[:100]))
 
         file_candidates.sort(key=lambda item: (-item[0], item[2]))
-        for _, fname, lno, sig in file_candidates:
+        for _, fname, lno, sig in file_candidates[:20]:
             key = (rel, fname)
             if key in seen:
                 continue
             seen.add(key)
-            siblings.append({"file": rel, "line": lno, "function": fname, "signature": sig})
-            if len(siblings) >= 15:
-                return siblings
-    return siblings
+            all_candidates.append({"file": rel, "line": lno, "function": fname, "signature": sig})
+
+    return _round_robin_by_file(all_candidates, src_files, limit=20)
 
 
 def find_cochange_files(repo: str, changed_files: list[str], limit_commits: int = 60) -> list[dict]:
@@ -523,21 +640,35 @@ def find_cochange_files(repo: str, changed_files: list[str], limit_commits: int 
 
 
 def find_caller_cooccurrence(repo: str, changed_files: list[str], anchors: dict) -> list[dict]:
-    """Discover external caller files referencing modified functions or key non-macro diff symbols."""
+    """Discover external caller files referencing non-static modified functions or domain symbols."""
     changed_set = {f.replace("\\", "/") for f in changed_files}
-    query_syms = []
-    for s in anchors.get("modified_function_names", [])[:4]:
-        if s not in query_syms and not is_macro_noise(s):
-            query_syms.append(s)
-    candidate_ids = anchors.get("top_diff_identifiers", []) or anchors.get("fallback_body_identifiers", [])
-    for s in candidate_ids:
-        if len(query_syms) >= 5:
-            break
-        if ("_" in s or any(c.isupper() for c in s[1:])) and s not in query_syms and not is_macro_noise(s):
+    static_set = set(anchors.get("static_function_names", []))
+    query_syms: list[str] = []
+
+    for s in anchors.get("modified_function_names", []):
+        if s not in query_syms and s not in static_set and not is_macro_noise(s) and s not in CPP_STOPWORDS:
             query_syms.append(s)
 
+    candidate_ids = anchors.get("top_diff_identifiers", []) or anchors.get("fallback_body_identifiers", [])
+    for s in candidate_ids:
+        if len(query_syms) >= 12:
+            break
+        if (
+            ("_" in s or any(c.isupper() for c in s[1:]))
+            and s not in query_syms
+            and s not in static_set
+            and not is_macro_noise(s)
+            and s not in CPP_STOPWORDS
+        ):
+            query_syms.append(s)
+
+    if not query_syms:
+        for s in anchors.get("static_function_names", []):
+            if s not in query_syms and not is_macro_noise(s):
+                query_syms.append(s)
+
     results = []
-    for sym in query_syms:
+    for sym in query_syms[:12]:
         try:
             out = run_git(repo, ["grep", "-n", "-F", sym, "--", "src/"], timeout=15)
         except Exception:
@@ -554,15 +685,105 @@ def find_caller_cooccurrence(repo: str, changed_files: list[str], anchors: dict)
                     break
         if external_hits:
             results.append({"symbol": sym, "external_call_sites": external_hits})
+            if len(results) >= 5:
+                break
     return results
 
 
+def parse_file_diff_blocks(diff_text: str) -> list[dict]:
+    """Split unified diff into per-file blocks with add/remove line statistics."""
+    blocks: list[dict] = []
+    cur_lines: list[str] = []
+    cur_file: str | None = None
+
+    def flush() -> None:
+        if not cur_lines:
+            return
+        added = sum(1 for ln in cur_lines if ln.startswith("+") and not ln.startswith("+++ "))
+        removed = sum(1 for ln in cur_lines if ln.startswith("-") and not ln.startswith("--- "))
+        blocks.append({
+            "file": cur_file or "unknown",
+            "added": added,
+            "removed": removed,
+            "total_lines": len(cur_lines),
+            "lines": list(cur_lines),
+        })
+
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            flush()
+            cur_lines = [line]
+            m = re.search(r"\bb/(.+)$", line)
+            cur_file = m.group(1).strip() if m else None
+        else:
+            cur_lines.append(line)
+            if line.startswith("+++ b/"):
+                cur_file = line[6:].strip()
+    flush()
+    return blocks
+
+
+def build_balanced_diff_excerpt(diff_text: str, max_diff_lines: int) -> tuple[str, list[dict], bool]:
+    """Guarantee every changed file appears in `diff` while prioritizing substantive code diffs."""
+    diff_lines = diff_text.splitlines()
+    blocks = parse_file_diff_blocks(diff_text)
+    stats = [
+        {"file": b["file"], "added": b["added"], "removed": b["removed"], "total_lines": b["total_lines"]}
+        for b in blocks
+    ]
+
+    if len(diff_lines) <= max_diff_lines or not blocks:
+        return diff_text, stats, len(diff_lines) > max_diff_lines
+
+    n = len(blocks)
+    floor = min(18, max(6, max_diff_lines // n))
+    allocs = [min(b["total_lines"], floor) for b in blocks]
+    remaining = max(0, max_diff_lines - sum(allocs))
+
+    if remaining > 0:
+        # Allocate extra budget proportionally to remaining block size, weighting C/C++ sources 2x.
+        needs = []
+        for idx, b in enumerate(blocks):
+            slack = max(0, b["total_lines"] - allocs[idx])
+            if slack > 0:
+                weight = slack * (2 if b["file"].endswith((".c", ".cpp", ".cc", ".h", ".hpp")) else 1)
+                needs.append((idx, slack, weight))
+        total_weight = sum(w for _, _, w in needs)
+        if total_weight > 0:
+            used = 0
+            for idx, slack, weight in needs:
+                extra = min(slack, (remaining * weight) // total_weight)
+                allocs[idx] += extra
+                used += extra
+            leftover = remaining - used
+            for idx, b in enumerate(blocks):
+                if leftover <= 0:
+                    break
+                slack = b["total_lines"] - allocs[idx]
+                if slack > 0:
+                    give = min(slack, leftover)
+                    allocs[idx] += give
+                    leftover -= give
+
+    excerpt_lines: list[str] = []
+    for idx, b in enumerate(blocks):
+        cap = allocs[idx]
+        if cap >= b["total_lines"]:
+            excerpt_lines.extend(b["lines"])
+        else:
+            omitted = b["total_lines"] - cap
+            excerpt_lines.extend(b["lines"][:cap])
+            excerpt_lines.append(f"# ... [truncated {omitted} lines in {b['file']}] ...")
+
+    return "\n".join(excerpt_lines), stats, True
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Extract seed bug context (v3.0) for generalization.")
+    parser = argparse.ArgumentParser(description="Extract seed bug context (v4.0) for generalization.")
     parser.add_argument("--repo", required=True, help="Path to git repository")
     parser.add_argument("--commit", help="Git commit SHA of the bugfix")
     parser.add_argument("--diff", help="Path to a unified diff file (if no commit)")
-    parser.add_argument("--max-diff-lines", type=int, default=140, help="Max diff lines in output (default: 140)")
+    parser.add_argument("--max-diff-lines", type=int, default=360, help="Max diff lines in output (default: 360)")
     parser.add_argument("--with-invariants", action="store_true", default=True, help="Include matched learned invariants (default: True)")
     parser.add_argument("--no-invariants", dest="with_invariants", action="store_false", help="Omit learned invariants from output")
     parser.add_argument("--out", default="", help="Optional path to write JSON output instead of stdout only")
@@ -600,31 +821,35 @@ def main() -> int:
         anchors["fallback_body_identifiers"] = extract_fallback_body_identifiers(args.repo, hunk_spans)
 
     matched_families = match_symmetry_families(changed_files, sym_map, args.repo)
+    related_families = find_related_symmetry_families(matched_families, sym_map, args.repo)
     matched_invariants = (
         query_matched_invariants(skill_dir, matched_families, changed_files) if args.with_invariants else []
     )
     pre_fix_snippets = extract_pre_fix_calibration_snippets(
-        args.repo, args.commit if args.commit else None, hunk_spans, hunk_diff_snippets
+        args.repo, args.commit if args.commit else None, changed_files, hunk_spans, hunk_diff_snippets
     )
+    balanced_diff, file_diff_stats, diff_truncated = build_balanced_diff_excerpt(diff_text, args.max_diff_lines)
 
     result = {
-        "schema_version": "3.0",
+        "schema_version": "4.0",
         "repo": args.repo,
         "commit": commit_info,
         "changed_files": changed_files,
+        "file_diff_stats": file_diff_stats,
         "changed_hunk_spans": hunk_spans,
         "anchors": anchors,
         "same_file_sibling_functions": find_same_file_siblings(
-            args.repo, changed_files, anchors.get("modified_function_names", [])
+            args.repo, changed_files, anchors.get("modified_function_names", []), hunk_spans
         ),
         "matched_symmetry_families": matched_families,
+        "related_symmetry_families": related_families,
         "matched_invariants": matched_invariants,
         "pre_fix_calibration_snippets": pre_fix_snippets,
         "historical_cochange_files": find_cochange_files(args.repo, changed_files),
         "caller_cooccurrence": find_caller_cooccurrence(args.repo, changed_files, anchors),
-        "diff_truncated": len(diff_lines) > args.max_diff_lines,
+        "diff_truncated": diff_truncated,
         "diff_total_lines": len(diff_lines),
-        "diff": "\n".join(diff_lines[: args.max_diff_lines]),
+        "diff": balanced_diff,
     }
     payload = json.dumps(result, ensure_ascii=False, indent=2)
     if args.out:

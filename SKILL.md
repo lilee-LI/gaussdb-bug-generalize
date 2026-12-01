@@ -10,36 +10,45 @@ description: >-
   "修完这个bug查一下其他地方有没有类似问题", or "充分排查".
 ---
 
-# GaussDB / openGauss Bug Generalization Skill (v3.0)
+# GaussDB / openGauss Bug Generalization Skill (v4.0)
 
 Systematically hunt for sibling bugs, patch bypasses, fix-induced regressions, and semantic
 variants in a C++ database kernel after a bug has been fixed and its root cause is
-understood — engineered for **high auditable recall**, **zero false-positive noise**,
-**anti-stall efficiency**, and **CI/SARIF delivery**.
+understood — engineered for **high-recall deep mining**, **zero false-positive noise**,
+**multi-file diff awareness**, and **CI/SARIF delivery**.
 
 ## Core Design Principles
 
-1. **Invariant over Syntax**: Kernel bugs violate semantic invariants (lock/pass ordering,
-   lifetime/registry consistency, enum/ACL completeness, thread-vs-session isolation, bounds
-   vs payload framing). Abstract the *violated invariant* and *explicit exclusions* first.
+1. **Semantic Invariant over Patch Syntax**: Kernel bugs violate semantic trust, resource,
+   or lifetime invariants (e.g., *"peer-supplied wire lengths must be validated against remaining
+   buffer/cap before allocation, copy, or unsigned subtraction"*; *"untrusted user data must
+   be escaped for every consuming interpreter"*). NEVER narrow the Defect Contract strictly to
+   the literal patched function name (`pq_getmessage`) when parallel parsers or sibling sinks
+   violate the same semantic invariant.
 2. **Audit the Patch Itself First (Axis 0)**: Kernel fixes often leave an equivalent bypass
    channel open (including multi-phase DDL/command pass ordering) OR introduce an
    **over-restriction regression** that breaks valid callers, special topologies, or upgrade ACLs.
-3. **Hard Anti-Stall & Read-Only Rule**: NEVER use `Write`/`Edit` tools or write/debug
-   ad-hoc Python/regex/AST scanner scripts in temp directories during an audit. For small
-   syntactic/control-flow fixes (e.g., missing `return`), scope directly to
-   `same_file_sibling_functions` + immediate subsystem directory via batched `Read` + `Grep`.
-4. **4-Turn Orchestrator Cadence (Target: ≤10 Main Turns)**:
-   - **Turn 1**: Run `extract_seed_context.py` once (returns diff, `pre_fix_calibration_snippets`,
-     `matched_symmetry_families`, `matched_invariants`, and siblings in one call) while reading
-     needed protocols in parallel. Skip `ls -R`, skip separate `manage_memory.py` unless
-     querying extra subsystems, and skip `dynamic-verifier-protocol.md` unless `GAUSS_SANDBOX_HOST` is set.
-   - **Turn 2**: Calibrate Defect Contract from `pre_fix_calibration_snippets` and dispatch
-     **2–3 foreground Hunters** (`run_in_background: false`; use **2** Hunters for narrow/single-subsystem
-     fixes and **3** for cross-module fixes; hard cap **≤14 turns** each).
-   - **Turn 3**: Dispatch **1 consolidated foreground Skeptic** (`run_in_background: false`, hard
-     cap **≤14 turns**) auditing **only `SUSPECT` certificates** (do not re-read `CLEARED` rows).
-   - **Turn 4**: Emit Stage 5 Report strictly per `references/report-template.md`.
+3. **Hard Anti-Stall & Read-Only Rule**: NEVER use `Write`/`Edit` tools, NEVER write files
+   or `--out` paths under `/tmp` (Windows-incompatible), and NEVER write/debug ad-hoc
+   Python/regex/AST scanner scripts during an audit. For small syntactic/control-flow fixes
+   (e.g., missing `return`), scope directly to `same_file_sibling_functions` + immediate
+   subsystem directory via batched `Read` + `Grep`.
+4. **4-Turn Thin-Orchestrator Cadence (Hard Cap: ≤8 Main Turns)**:
+   The Main Orchestrator **coordinates** — it NEVER acts as a solo Hunter/Skeptic: NEVER run
+   `ls -R`, NEVER run multi-call `git grep`/`sed`/`Read` loops before dispatching Hunters, and
+   NEVER run post-Skeptic `sed`/`grep` re-audits. Delegate all deep kernel reading to the
+   foreground Hunters (`≤22` turns each) and consolidated Skeptic (`≤20` turns):
+   - **Turn 1**: Run `extract_seed_context.py` once to stdout (no `--out /tmp/...`) alongside
+     reading needed protocols in parallel. Skip `ls -R`, separate `manage_memory.py` calls,
+     and `dynamic-verifier-protocol.md` unless `GAUSS_SANDBOX_HOST` is set.
+   - **Turn 2**: Calibrate the semantic Defect Contract directly from Stage 0's `diff` and
+     `pre_fix_calibration_snippets` (at most 1 `git show` only if a critical hunk was truncated)
+     and **immediately dispatch 3 foreground Hunters** (`run_in_background: false`, cap **≤22
+     turns** each; use **2 Hunters** only for trivial single-file control-flow fixes).
+   - **Turn 3**: Immediately dispatch **1 consolidated foreground Skeptic** (`run_in_background:
+     false`, cap **≤20 turns**) auditing **only `SUSPECT` certificates** (do not re-read
+     `CLEARED` rows).
+   - **Turn 4**: Immediately emit Stage 5 Report strictly per `references/report-template.md`.
 5. **Strict Contract Scope & Negative-Control Discipline**: Only in-contract findings (or
    Axis 0 bypass/regression) belong in Section 2 (`P0`/`P1`/`P2`). Out-of-scope bugs go in
    Section 3. If 0 suspects survive Skeptic, state `"No unfixed sibling bugs survived Skeptic verification."` cleanly.
@@ -52,16 +61,17 @@ understood — engineered for **high auditable recall**, **zero false-positive n
 
 In **one parallel batch**, read `references/defect-contract-schema.md`,
 `references/hunter-certificate-protocol.md`, `references/skeptic-verification-protocol.md`, and
-`references/report-template.md`, and run:
+`references/report-template.md`, and run (stdout directly — NEVER `--out /tmp/...`):
 
 ```bash
 python "<skill-dir>/scripts/extract_seed_context.py" --repo "<repo-path>" --commit "<commit-sha>"
 ```
 
 For pre-commit / MR patches without a commit SHA, pass `--diff "<patch-file>"` instead.
-`extract_seed_context.py` (v3.0) already filters macro noise (`ENABLE_*`, `ERRCODE_*`),
-provides `fallback_body_identifiers` for 1-line diffs, embeds `matched_invariants` from
-`memory/learned-invariants.json`, and embeds `pre_fix_calibration_snippets`.
+`extract_seed_context.py` (v4.0) provides balanced multi-file diff excerpts (`--max-diff-lines 360`),
+`file_diff_stats`, macro/comment filtering, round-robin `pre_fix_calibration_snippets` (up to 6),
+non-static `caller_cooccurrence`, `matched_symmetry_families`, 1-hop `related_symmetry_families`,
+and `matched_invariants` from `memory/learned-invariants.json`.
 
 ---
 
@@ -88,11 +98,11 @@ and verify `calibration_check` directly against `pre_fix_calibration_snippets`.
 
 ---
 
-### Stage 3: Consolidated Foreground Hunters (≤14 Turns Each)
+### Stage 3: Consolidated Foreground Hunters (≤22 Turns Each)
 
 Always launch Hunters in **foreground** (`run_in_background: false`) in **Turn 2**:
-- **2-Hunter default** (narrow/single-subsystem seeds): Hunter 1 = `Axis 0 + A`; Hunter 2 = `Axis B + C + D`.
-- **3-Hunter split** (broad/cross-module seeds): Hunter 1 = `Axis 0 + A`; Hunter 2 = `Axis B + C`; Hunter 3 = `Axis D`.
+- **3-Hunter default** (multi-file, protocol, concurrency, DDL, or security commits): Hunter 1 = `Axis 0 + A`; Hunter 2 = `Axis B + C`; Hunter 3 = `Axis D` (including `related_symmetry_families` and cross-module semantic siblings).
+- **2-Hunter fast path** (trivial single-file control-flow fixes): Hunter 1 = `Axis 0 + A`; Hunter 2 = `Axis B + C + D`.
 
 Verify paths with `Glob`/`Grep` before `Read(offset, limit)` to avoid file-not-found waste. Every
 `SUSPECT` must include a Semi-Formal Logical Certificate; every checked target goes in the
@@ -102,7 +112,7 @@ Hunter's Coverage Table.
 
 ### Stage 4: Consolidated Foreground Skeptic + Optional Dynamic Proof
 
-- **Stage 4a (Mandatory)**: Spawn **1 foreground Skeptic** (`run_in_background: false`, ≤14
+- **Stage 4a (Mandatory)**: Spawn **1 foreground Skeptic** (`run_in_background: false`, ≤20
   turns) with all `SUSPECT` certificates + `matched_invariants`. Skeptic attacks all 7
   dimensions and assigns `SURVIVED` (`P1`/`P2`/`INCIDENTAL`), `REFUTED`, or `ABSTAIN`.
 - **Stage 4b (Optional, P1 → P0)**: Run `scripts/verify_sql_repro.py` only when
@@ -116,15 +126,17 @@ Hunter's Coverage Table.
 Emit the final report strictly per `references/report-template.md`.
 - For CI/MR pipelines, convert saved reports to **SARIF 2.1.0** or JSON via:
   `python "<skill-dir>/scripts/report_to_sarif.py" --input report.md --format sarif --out findings.sarif`
-- Persist user-confirmed invariants via `scripts/manage_memory.py` only when not in read-only mode.
+- Persist user-confirmed invariants via `scripts/manage_memory.py` (and audit invariant
+  freshness with `manage_memory.py verify-invariants --repo "<repo-path>" --strict`) only
+  when not in read-only mode.
 
 ---
 
 ## Bundled Resources
 
-- `scripts/extract_seed_context.py` — One-shot Stage 0 extractor v3.0 (Python 3 stdlib).
-- `scripts/manage_memory.py` — Knowledge Flywheel CLI (`memory/learned-invariants.json`, `memory/contracts/`).
+- `scripts/extract_seed_context.py` — One-shot Stage 0 extractor v4.0 (Python 3 stdlib).
+- `scripts/manage_memory.py` — Knowledge Flywheel & invariant drift verifier CLI (`verify-invariants`).
 - `scripts/verify_sql_repro.py` — Optional Stage 4b SQL/ASan sandbox reproducer.
 - `scripts/report_to_sarif.py` — Commercial SARIF 2.1.0 & JSON CI exporter.
-- `references/` — Symmetry map (16 families), contract, Hunter/Skeptic protocols, report template.
-- `evals/` & `tests/` — 7-case RSI suite (`rsi_eval.py`), 5-case golden set, stdlib `unittest` suite.
+- `references/` — Symmetry map (17 families + 1-hop edges), contract, Hunter/Skeptic protocols, report template.
+- `evals/` & `tests/` — 10-case RSI suite (`rsi_eval.py`), 5-case golden set, stdlib `unittest` suite.

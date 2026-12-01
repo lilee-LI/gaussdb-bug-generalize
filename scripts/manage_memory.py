@@ -11,6 +11,7 @@ Zero third-party dependencies (Python 3 stdlib only).
 import argparse
 import datetime
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -87,6 +88,143 @@ def cmd_list_contracts(_: argparse.Namespace) -> int:
     return 0
 
 
+_GENERIC_SYMBOL_TOKENS = {
+    "gaussdb", "opengauss", "postgresql", "thread_local", "read_only",
+    "in_contract", "pre_fix", "post_fix", "multi_node", "single_node",
+}
+
+
+def _parse_evidence_items(evidence: str) -> list[tuple[str, list[tuple[int, int]]]]:
+    """Parse semicolon-separated `path[:line|start-end,...]` evidence entries."""
+    items: list[tuple[str, list[tuple[int, int]]]] = []
+    for raw in evidence.split(";"):
+        part = raw.strip()
+        if not part:
+            continue
+        m = re.match(r"^(.+?):([\d,\-\s]+)$", part)
+        if not m:
+            items.append((part.replace("\\", "/"), []))
+            continue
+        rel_path = m.group(1).strip().replace("\\", "/")
+        spans: list[tuple[int, int]] = []
+        for tok in m.group(2).split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            if "-" in tok:
+                a_str, b_str = tok.split("-", 1)
+                if a_str.isdigit() and b_str.isdigit():
+                    spans.append((int(a_str), int(b_str)))
+            elif tok.isdigit():
+                n = int(tok)
+                spans.append((n, n))
+        items.append((rel_path, spans))
+    return items
+
+
+def _extract_statement_symbols(statement: str) -> list[str]:
+    """Extract distinctive code identifier tokens (>=5 chars with _ or CamelCase) from a statement."""
+    syms: list[str] = []
+    for tok in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{4,}\b", statement):
+        if tok.lower() in _GENERIC_SYMBOL_TOKENS or tok in syms:
+            continue
+        if "_" in tok or any(c.isupper() for c in tok[1:]):
+            syms.append(tok)
+    return syms
+
+
+def verify_invariants_against_repo(data: dict, repo_path: Path) -> dict:
+    """Validate learned invariants against a target source repository for drift and dead lines."""
+    invariants = data.get("invariants", [])
+    seen_ids: set[str] = set()
+    failures: list[dict] = []
+    warnings: list[dict] = []
+    passed = 0
+    file_cache: dict[str, list[str] | None] = {}
+
+    for inv in invariants:
+        inv_id = inv.get("id", "<missing-id>")
+        inv_fail = False
+        inv_warn = False
+
+        if not inv_id or inv_id in seen_ids:
+            failures.append({"id": inv_id, "reason": f"duplicate_or_missing_id:{inv_id}"})
+            inv_fail = True
+        seen_ids.add(inv_id)
+
+        evidence_items = _parse_evidence_items(inv.get("evidence", ""))
+        if not evidence_items:
+            failures.append({"id": inv_id, "reason": "missing_evidence"})
+            inv_fail = True
+
+        loaded_windows: list[str] = []
+        for rel_path, spans in evidence_items:
+            if rel_path not in file_cache:
+                fpath = repo_path / rel_path
+                if fpath.is_file():
+                    file_cache[rel_path] = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+                else:
+                    file_cache[rel_path] = None
+            lines = file_cache[rel_path]
+            if lines is None:
+                failures.append({"id": inv_id, "reason": f"missing_file:{rel_path}"})
+                inv_fail = True
+                continue
+
+            total_lines = len(lines)
+            if not spans:
+                loaded_windows.append("\n".join(lines))
+                continue
+
+            for lo, hi in spans:
+                if lo < 1 or hi < lo or hi > total_lines:
+                    failures.append({
+                        "id": inv_id,
+                        "reason": f"line_out_of_range:{rel_path}:{lo}-{hi} (max={total_lines})",
+                    })
+                    inv_fail = True
+                else:
+                    win_lo = max(1, lo - 60)
+                    win_hi = min(total_lines, hi + 60)
+                    loaded_windows.append("\n".join(lines[win_lo - 1 : win_hi]))
+
+        if not inv_fail and loaded_windows:
+            syms = _extract_statement_symbols(inv.get("statement", ""))
+            if syms:
+                haystack = "\n".join(loaded_windows)
+                if not any(sym in haystack for sym in syms):
+                    warnings.append({
+                        "id": inv_id,
+                        "reason": f"no_statement_symbol_matched_near_evidence:{syms[:5]}",
+                    })
+                    inv_warn = True
+
+        if not inv_fail and not inv_warn:
+            passed += 1
+
+    status = "FAIL" if failures else ("WARN" if warnings else "PASS")
+    return {
+        "status": status,
+        "total": len(invariants),
+        "passed": passed,
+        "warnings": warnings,
+        "failures": failures,
+    }
+
+
+def cmd_verify_invariants(args: argparse.Namespace) -> int:
+    repo_path = Path(args.repo).resolve()
+    if not repo_path.is_dir():
+        print(json.dumps({"status": "FAIL", "error": f"Repo directory not found: {repo_path}"}), file=sys.stderr)
+        return 2
+    data = load_invariants()
+    report = verify_invariants_against_repo(data, repo_path)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if report["failures"] or (args.strict and report["warnings"]):
+        return 1
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Manage GaussDB bug-generalize memory.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -102,6 +240,11 @@ def main() -> int:
     a.add_argument("--evidence", required=True, help="Exact file:line evidence")
     a.add_argument("--impact", default="skeptic-exemption", help="skeptic-exemption | build-fact | reachability-gate")
     a.set_defaults(func=cmd_add_invariant)
+
+    v = sub.add_parser("verify-invariants", help="Verify learned invariants against a target source repository")
+    v.add_argument("--repo", required=True, help="Path to openGauss / GaussDB repository")
+    v.add_argument("--strict", action="store_true", help="Exit non-zero on symbol warnings as well as failures")
+    v.set_defaults(func=cmd_verify_invariants)
 
     s = sub.add_parser("save-contract", help="Archive a confirmed Defect Contract")
     s.add_argument("--name", required=True, help="Contract slug (e.g., 20f473e9e1_right_anti_full)")

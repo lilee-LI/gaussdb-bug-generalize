@@ -1,26 +1,45 @@
-# Stage 3: Hunter Semi-Formal Certificate & Turn-Budget Protocol (v3.0)
+# Stage 3: Hunter Semi-Formal Certificate & Turn-Budget Protocol (v4.0)
 
 Each Hunter subagent investigates **one assigned axis group** (e.g., `Axis 0 + A`, `Axis B + C`,
 or `Axis D`) against the Defect Contract. You are a senior C++ database kernel engineer, NOT a linter.
 
-## Hard Anti-Stall & Turn-Budget Discipline (≤14 Tool Turns)
+## Quality-First Anti-Stall & Turn-Budget Discipline (≤22 Tool Turns)
 
 Large database kernels have 10,000–35,000 line files (`postgres.cpp`, `tablecmds.cpp`).
-To guarantee fast, predictable convergence:
+Take the turns needed to verify exact line-by-line semantics without stalling on temp scripts:
 1. **NEVER write or run custom scanner scripts**: `Write` and `Edit` tools are **forbidden**. Do
    not write Python/regex/AST parsers in temp directories; use `Grep` + targeted `Read`.
-2. **Hard cap: ≤14 tool turns** per Hunter subagent. Budget: Turns 1–2 for batched `Glob`/
-   `Grep` anchor checks, Turns 3–12 for targeted function `Read(file_path, offset, limit)`
-   (`±80` lines), Turns 13–14 for guard verification and emitting your report.
+2. **Budget: ≤22 tool turns** per Hunter subagent: Turns 1–3 for batched `Glob`/`Grep` anchor
+   checks, Turns 4–19 for deep targeted function `Read(file_path, offset, limit)` and
+   execution-order verification, Turns 20–22 for guard checks and emitting your report.
 3. **Verify paths before `Read`**: Use `Glob` or `Grep` before reading unfamiliar paths so you
-   waste zero turns on `File does not exist`. Remember openGauss libpq lives at
-   `src/common/interfaces/libpq/` (NOT `src/interfaces/libpq/`).
-4. **Never use `/tmp`**: Keep analysis in memory (Windows compatibility).
+   waste zero turns on `File does not exist`. Common openGauss paths: libpq lives at
+   `src/common/interfaces/libpq/` (NOT `src/interfaces/libpq/`), and `resowner.cpp` lives at
+   `src/common/backend/utils/resowner/resowner.cpp` (NOT `storage/lmgr/resowner.cpp`).
+4. **Never use `/tmp`**: Keep analysis in memory and never pass `--out /tmp/...` (Windows compatibility).
 5. **Syntactic / 1-line control-flow fixes** (e.g., missing `return`, unchecked error return):
    Scope directly to `same_file_sibling_functions` + immediate subsystem directory via `Read`
    and `Grep`. If clean, report `CLEARED` — never invent weak suspects or stall scanning the repo.
 6. **Clean `ABSTAIN` rule**: If indirect calls or out-of-tree binaries (`libdcf`) exceed budget
    without conclusive proof, emit `ABSTAIN` with the exact unresolved symbol.
+
+## Deep Verification Checklist (Mandatory Before Marking `CLEARED`)
+
+Never rush a `CLEARED` verdict near turn limits. Explicitly verify:
+1. **Check-Before-Alloc / Check-Before-Use Order**: Verify whether `palloc`/`malloc`/`memcpy`/
+   queue-push executes *before* a downstream helper's bounds check (e.g., `palloc(len + 1)`
+   *before* `pq_copymsgbytes`, or `nbytes -= currentlen` + buffer push without checking
+   `currentlen <= nbytes`). Check `uint32` `len + 1` overflow and unsigned `size_t` underflow!
+   Never assume a downstream helper (`pq_copymsgbytes`) protects code executed before it.
+2. **All-Exits Resource & State Symmetry**: Verify cleanup on normal return, `ereport(ERROR)` /
+   `AbortTransaction` / `PG_CATCH`, AND live predicate/role flips between paired
+   `Begin*`/`End*` hooks.
+3. **Multi-Surface Serialization**: For escaping/quoting fixes, check all parallel interpreter
+   sinks consuming the same untrusted data class (shell, SQL `execute_simple_query`/`SPI_execute`)
+   and all alternate write paths feeding the catalog column.
+4. **1-Hop Cross-Module Coverage (`Axis D`)**: When assigned Axis D, explicitly audit every
+   path in `related_symmetry_families` from Stage 0 (e.g., `wlm_internode_protocol` when
+   `replication_channels` matched; `external_command_exec` when `job_scheduler_events` matched).
 
 ## Axis 0 Specific Checklist (Patch Completeness, Bypass & Regression)
 

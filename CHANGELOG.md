@@ -1,5 +1,23 @@
 # Changelog
 
+## v4.0.0 — Quality-First Commercial GA (RSI Round 3)
+- **Zero-Starvation Multi-File Stage 0 Extractor (`scripts/extract_seed_context.py` v4.0)**:
+  - Balanced per-file diff budgeting (`--max-diff-lines` default `360`) + `file_diff_stats` so every modified file in 5–10 file kernel commits remains visible.
+  - Round-robin multi-file `pre_fix_calibration_snippets` (up to 6) and `same_file_sibling_functions` (up to 20 across 6 source files ordered by substantive hunk weight).
+  - Expanded `CPP_STOPWORDS` (filtering `u_sess`, `g_instance`, `StringInfo*`, `appendStringInfo*`) and non-`static` prioritization in `caller_cooccurrence`.
+  - Added 1-hop `related_symmetry_families` resolution from `references/kernel-symmetry-map.json` for cross-module Axis D recall.
+- **Quality-First Deep Mining & Thin-Orchestrator Discipline (`SKILL.md`, `references/*` v4.0)**:
+  - Restored strict `≤8` main-turn thin-orchestrator role separation while expanding deep-mining budgets to **3 foreground Hunters (`≤22` turns each)** and **1 consolidated Skeptic (`≤20` turns)**.
+  - Added mandatory Hunter **Deep Verification Checklist** (check-before-alloc ordering, `uint32 len+1` wrap & `size_t` underflow, all-exits cleanup symmetry, multi-surface serialization, 1-hop Axis D audit) and Skeptic statement-order verification before applying learned-invariant exemptions.
+  - Added explicit Windows `/tmp` prohibition in Stage 0 and mandatory `Axis 0 Patch-Bypass & Regression Audit` summary line in `references/report-template.md`.
+- **Invariant Drift Protection & Symmetry Expansion**:
+  - Added `scripts/manage_memory.py verify-invariants --repo <path> [--strict]` (caught and fixed 2 drifted file paths in `INV-003` and `INV-009` immediately).
+  - Tightened `INV-009` (`pq_copymsgbytes` does not protect pre-call `palloc`) and added `INV-014`..`INV-017` (17/17 strict PASS against `openGauss-server`).
+  - Added `external_command_exec` family and 1-hop `related_families` edges to `references/kernel-symmetry-map.json` (17 families total).
+- **Testing & RSI Round 3 Verification**:
+  - Expanded `tests/test_skill_scripts.py` to 8 deterministic stdlib tests and `evals/rsi_suite.json` to 10 unseen cases (7 Dev + 3 Blind Holdouts).
+  - Verified 4/4 `comp=OK`, `0` timeouts, `0` tool errors, `0` FPs across `dev-1` (`1 → 5` TPs incl. new HTAP `ParsePopulateImcsParam`), `dev-6`, `dev-7` (P1 cross-user escalation), and Blind Holdout 3 (`53c15e87c0`).
+
 ## v3.0.0 — Commercial Release (RSI Round 2)
 - **One-Shot Stage 0 (`scripts/extract_seed_context.py`)**:
   - Filters build/error macro noise (`ENABLE_*`, `USE_*`, `HAVE_*`, `PGXC`, `ERRCODE_*`, `MOD_*`) from `top_diff_identifiers` and `caller_cooccurrence`.

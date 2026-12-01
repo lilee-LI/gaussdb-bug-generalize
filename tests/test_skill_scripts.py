@@ -101,14 +101,146 @@ class TestExtractSeedContext(unittest.TestCase):
             meta = json.loads(proc.stdout)
             self.assertEqual(meta["status"], "ok")
             data = json.loads(out_file.read_text(encoding="utf-8"))
-            self.assertEqual(data["schema_version"], "3.0")
+            self.assertEqual(data["schema_version"], "4.0")
             self.assertEqual(data["anchors"]["top_diff_identifiers"], [])
             self.assertIn("LookupTargetCtid", data["anchors"]["fallback_body_identifiers"])
             self.assertTrue(len(data["matched_invariants"]) >= 1)
             self.assertEqual(len(data["pre_fix_calibration_snippets"]), 1)
 
+    def test_multifile_balanced_diff_snippets_siblings_and_related_families(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            rel_paths = [
+                "src/gausskernel/storage/replication/walsender.cpp",
+                "src/gausskernel/storage/replication/datasender.cpp",
+                "src/gausskernel/storage/replication/datareceiver.cpp",
+                "src/gausskernel/storage/replication/heartbeat/hb.cpp",
+                "src/include/replication/walsender.h",
+                "src/gausskernel/cbb/workload/cpwlm.cpp",
+            ]
+            for rp in rel_paths:
+                fp = repo / rp
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                lines = []
+                for idx in range(1, 35):
+                    lines.append(f"static void local_helper_{idx}(int x) {{ /* line {idx} */ }}")
+                lines.append("void external_caller_target(int x) { local_helper_1(x); }")
+                fp.write_text("\n".join(lines), encoding="utf-8")
+
+            # Make cpwlm.cpp call CheckReplicationFrame so caller_cooccurrence skips static helpers
+            (repo / "src/gausskernel/cbb/workload/cpwlm.cpp").write_text(
+                "void CheckWorkloadMsg(void) { CheckReplicationFrame(128); }\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(repo), "init"], capture_output=True, check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "src/"], capture_output=True, check=True)
+
+            diff_parts = []
+            # File 1: large 190-line diff with static helper and generic PG helpers
+            diff_parts.extend([
+                "diff --git a/src/gausskernel/storage/replication/walsender.cpp b/src/gausskernel/storage/replication/walsender.cpp",
+                "--- a/src/gausskernel/storage/replication/walsender.cpp",
+                "+++ b/src/gausskernel/storage/replication/walsender.cpp",
+                "@@ -10,5 +10,195 @@ static void internal_ws_helper(StringInfoData *buf)",
+                "+static void internal_ws_added(StringInfoData *buf) {",
+                "+    appendStringInfoString(buf, \"x\");",
+                "+    u_sess->misc = 0;",
+                "+    CheckReplicationFrame(65535);",
+            ])
+            for k in range(185):
+                diff_parts.append(f"+    int ws_var_{k} = CheckReplicationFrame({k});")
+            diff_parts.append("+}")
+
+            # Files 2-5: smaller hunks that would be dropped by naive diff[:140]
+            for rp in rel_paths[1:5]:
+                diff_parts.extend([
+                    f"diff --git a/{rp} b/{rp}",
+                    f"--- a/{rp}",
+                    f"+++ b/{rp}",
+                    "@@ -5,2 +5,6 @@ void other_func(int n)",
+                    "+    ValidatePeerFrameLen(n);",
+                    "+    RecordReplicationState(n);",
+                ])
+
+            patch = repo / "multi.patch"
+            patch.write_text("\n".join(diff_parts), encoding="utf-8")
+            out_file = repo / "multi_out.json"
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "extract_seed_context.py"),
+                    "--repo",
+                    str(repo),
+                    "--diff",
+                    str(patch),
+                    "--max-diff-lines",
+                    "200",
+                    "--out",
+                    str(out_file),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            data = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["schema_version"], "4.0")
+            self.assertTrue(data["diff_truncated"])
+            self.assertEqual(len(data["file_diff_stats"]), 5)
+            for rp in rel_paths[:5]:
+                self.assertIn(rp, data["diff"])
+
+            top_ids = data["anchors"]["top_diff_identifiers"]
+            self.assertNotIn("appendStringInfoString", top_ids)
+            self.assertNotIn("u_sess", top_ids)
+
+            snippet_files = {s["file"] for s in data["pre_fix_calibration_snippets"]}
+            self.assertGreaterEqual(len(snippet_files), 4)
+
+            sibling_files = {s["file"] for s in data["same_file_sibling_functions"]}
+            self.assertGreaterEqual(len(sibling_files), 2)
+
+            caller_syms = [c["symbol"] for c in data["caller_cooccurrence"]]
+            self.assertIn("CheckReplicationFrame", caller_syms)
+            self.assertNotIn("internal_ws_added", caller_syms)
+
+            related_ids = [r["id"] for r in data["related_symmetry_families"]]
+            self.assertIn("wlm_internode_protocol", related_ids)
+
 
 class TestManageMemoryAndSandbox(unittest.TestCase):
+    def test_verify_invariants_pass_and_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "src").mkdir()
+            (repo / "src" / "good.cpp").write_text(
+                "\n".join([f"// line {i}" for i in range(1, 20)] + ["bool WorkerThreadAmI() { return true; }"]),
+                encoding="utf-8",
+            )
+            ok_data = {
+                "invariants": [{
+                    "id": "INV-1",
+                    "statement": "WorkerThreadAmI checks worker thread role cleanly.",
+                    "evidence": "src/good.cpp:20",
+                }]
+            }
+            ok_rep = manage_memory.verify_invariants_against_repo(ok_data, repo)
+            self.assertEqual(ok_rep["status"], "PASS")
+
+            bad_data = {
+                "invariants": [
+                    {"id": "INV-1", "statement": "WorkerThreadAmI exists", "evidence": "src/missing.cpp:10"},
+                    {"id": "INV-1", "statement": "WorkerThreadAmI range", "evidence": "src/good.cpp:999"},
+                    {"id": "INV-2", "statement": "OtherMissingSymbol never appears", "evidence": "src/good.cpp:1-5"},
+                ]
+            }
+            bad_rep = manage_memory.verify_invariants_against_repo(bad_data, repo)
+            self.assertEqual(bad_rep["status"], "FAIL")
+            reasons = [f["reason"] for f in bad_rep["failures"]]
+            self.assertTrue(any("missing_file:src/missing.cpp" in r for r in reasons))
+            self.assertTrue(any("line_out_of_range" in r for r in reasons))
+            self.assertTrue(any("duplicate_or_missing_id:INV-1" in r for r in reasons))
+            self.assertEqual(len(bad_rep["warnings"]), 1)
     def test_memory_roundtrip_in_temp_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

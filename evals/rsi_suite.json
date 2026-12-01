@@ -1,6 +1,6 @@
 {
-  "schema_version": "2.0",
-  "description": "RSI (Recursive Self-Improvement) benchmark suite of 7 unseen openGauss-server bugfix commits (5 dev + 2 blind holdout, disjoint from golden_set.json).",
+  "schema_version": "3.0",
+  "description": "RSI (Recursive Self-Improvement) benchmark suite of 10 unseen openGauss-server bugfix commits (7 dev + 3 blind holdout, disjoint from golden_set.json).",
   "repo_hint": "openGauss-server",
   "cases": [
     {
@@ -51,6 +51,27 @@
       "commit": "bd61ee7e68",
       "bug_class": "ha-redo-concurrency",
       "title": "Realtime build failover sync xact handoff in ondemand_extreme_rto"
+    },
+    {
+      "id": "dev-6-btree-root-cache",
+      "split": "dev",
+      "commit": "24ca926067",
+      "bug_class": "concurrency-index-cache",
+      "title": "B-Tree root cache lifecycle across nbtree, bufmgr, threadpool, and IPC"
+    },
+    {
+      "id": "dev-7-shell-arg-injection",
+      "split": "dev",
+      "commit": "42faa1351c",
+      "bug_class": "command-injection",
+      "title": "Prevent shell expansion in scheduler external job arguments"
+    },
+    {
+      "id": "holdout-3-recvlogical-bounds",
+      "split": "holdout",
+      "commit": "53c15e87c0",
+      "bug_class": "protocol-bounds-cwe125",
+      "title": "Bounds-check parallel-decode stream payloads in pg_recvlogical (CWE-125)"
     }
   ]
 }
