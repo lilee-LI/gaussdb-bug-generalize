@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "description": "RSI (Recursive Self-Improvement) benchmark suite of unseen openGauss-server bugfix commits (disjoint from golden_set.json).",
+  "repo_hint": "openGauss-server",
+  "cases": [
+    {
+      "id": "dev-1-repl-msg-cap",
+      "split": "dev",
+      "commit": "6bbabeb1ff",
+      "bug_class": "protocol-boundary",
+      "title": "Cap replication protocol message size in walsender and datasender"
+    },
+    {
+      "id": "dev-2-job-cred-owner",
+      "split": "dev",
+      "commit": "867867e9de",
+      "bug_class": "privilege-ownership",
+      "title": "Validate credential ownership for external jobs"
+    },
+    {
+      "id": "holdout-1-opfusion-describe",
+      "split": "holdout",
+      "commit": "e48a0516c3",
+      "bug_class": "null-deref-protocol",
+      "title": "Describe message null check for m_psrc in opfusion"
+    }
+  ]
+}

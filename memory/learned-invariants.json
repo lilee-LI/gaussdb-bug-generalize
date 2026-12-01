@@ -57,6 +57,30 @@
       "evidence": "src/gausskernel/optimizer/plan/createplan.cpp",
       "impact": "reachability-gate",
       "added_at": "2026-11-30"
+    },
+    {
+      "id": "INV-008",
+      "subsystems": ["global", "replication_channels"],
+      "statement": "openGauss libpq client sources reside under src/common/interfaces/libpq/ (not src/interfaces/libpq/); PQgetCopyData/getCopyDataMessage in fe-protocol3.cpp is bounded by int buffer doubling (~1GB) with OOM handling.",
+      "evidence": "src/common/interfaces/libpq/fe-protocol3.cpp:1441-1478; src/common/interfaces/libpq/fe-misc.cpp:437-459",
+      "impact": "build-fact",
+      "added_at": "2026-12-01"
+    },
+    {
+      "id": "INV-009",
+      "subsystems": ["replication_channels"],
+      "statement": "enable_mix_replication is force-disabled in openGauss (variable.cpp:711-721) making WalDataRcvReceive dead code; pq_copymsgbytes validates datalen >= 0 and remaining cursor bytes before copying.",
+      "evidence": "src/common/backend/utils/misc/variable.cpp:711-721; src/common/backend/libpq/pqformat.cpp:597-599",
+      "impact": "skeptic-exemption",
+      "added_at": "2026-12-01"
+    },
+    {
+      "id": "INV-010",
+      "subsystems": ["job_scheduler_events", "ddl_expression_privilege"],
+      "statement": "gs_job_attribute.owner stores decimal role OID strings via get_role_name_str(), whereas pg_job.log_user and priv_user store role Name; check_object_is_visible(obj) defaults to is_readonly=true (allowing EXECUTE_ANY_PROGRAM on programs), so every write-path caller must pass false.",
+      "evidence": "src/common/backend/catalog/gs_job_attribute.cpp:92-98,281-305; src/include/catalog/gs_job_attribute.h:245",
+      "impact": "build-fact",
+      "added_at": "2026-12-01"
     }
   ]
 }

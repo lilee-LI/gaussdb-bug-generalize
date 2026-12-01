@@ -23,16 +23,16 @@ Seed Commit / Diff + RCA
 
 ```text
 gaussdb-bug-generalize/
-├── SKILL.md                                     # Main Agent Skill orchestrator (v2.0)
+├── SKILL.md                                     # Main Agent Skill orchestrator (v2.1)
 ├── scripts/
-│   ├── extract_seed_context.py                  # Stage 0: diff, spans, co-change, caller co-occurrence
+│   ├── extract_seed_context.py                  # Stage 0: diff, spans, co-change, caller co-occurrence (v2.1)
 │   ├── manage_memory.py                         # Knowledge Flywheel CLI (invariants & archived contracts)
 │   └── verify_sql_repro.py                      # Optional Stage 4b SQL/ASan sandbox reproducer harness
 ├── references/
-│   ├── kernel-symmetry-map.json                 # 12 GaussDB/openGauss architectural symmetry families
+│   ├── kernel-symmetry-map.json                 # 14 GaussDB/openGauss architectural symmetry families
 │   ├── defect-contract-schema.md                # Defect Contract & calibration schema
-│   ├── hunter-certificate-protocol.md           # Semi-formal proof & turn-budget discipline
-│   ├── skeptic-verification-protocol.md         # Independent 7-dim adversarial refutation checklist
+│   ├── hunter-certificate-protocol.md           # Semi-formal proof & ≤15-turn discipline
+│   ├── skeptic-verification-protocol.md         # Independent 7-dim checklist & tier rubric
 │   ├── dynamic-verifier-protocol.md             # Optional Stage 4b SQL sandbox verification guide
 │   ├── clangd-integration.md                    # Optional clangd-mcp + compile_commands.json setup
 │   └── report-template.md                       # Tiered report & auditable Coverage Ledger template
@@ -41,7 +41,9 @@ gaussdb-bug-generalize/
 │   └── contracts/                               # Archive for confirmed Defect Contracts
 └── evals/
     ├── golden_set.json                          # 5 verified openGauss benchmark cases (Recall/Precision)
-    └── README.md                                # Regression evaluation guide
+    ├── rsi_suite.json                           # 3 unseen openGauss RSI dev/holdout cases
+    ├── rsi_eval.py                              # Reusable Claude Code Champion/Challenger harness
+    └── README.md                                # Regression & RSI evaluation guide
 ```
 
 ## Quick Start

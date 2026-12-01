@@ -1,6 +1,6 @@
 {
-  "schema_version": "2.0",
-  "description": "GaussDB / openGauss C++ kernel architectural symmetry map (v2.0). Extend whenever new storage engines, distributed components, or execution paths are added.",
+  "schema_version": "2.1",
+  "description": "GaussDB / openGauss C++ kernel architectural symmetry map (v2.1). Extend whenever new storage engines, distributed components, or execution paths are added.",
   "families": [
     {
       "id": "storage_engines",
@@ -88,6 +88,9 @@
         "src/gausskernel/storage/replication/subscription_walreceiver.cpp",
         "src/gausskernel/storage/replication/basebackup.cpp",
         "src/gausskernel/storage/replication/logical",
+        "src/gausskernel/storage/replication/dcf",
+        "src/gausskernel/storage/replication/heartbeat",
+        "src/common/interfaces/libpq",
         "src/bin/pg_basebackup"
       ],
       "hint": "Protocol framing, message length caps, payload bounds checks, slot cleanup, and disconnect/timeout error paths are symmetric across sender/receiver and physical/logical/shared-storage channels."
@@ -161,6 +164,30 @@
         "src/gausskernel/storage/buffer"
       ],
       "hint": "2PC prepare/commit/abort, subtransaction rollback, LWLock acquire/release pairing, and latch ordering across PG_TRY/PG_CATCH and standby recovery."
+    },
+    {
+      "id": "job_scheduler_events",
+      "name": "DBE_SCHEDULER, Job Manager, Credentials & SQL Events",
+      "paths": [
+        "src/common/backend/catalog/gs_job_attribute.cpp",
+        "src/common/backend/catalog/gs_job_argument.cpp",
+        "src/common/backend/catalog/pg_job.cpp",
+        "src/gausskernel/process/job",
+        "src/gausskernel/optimizer/commands/eventcmds.cpp",
+        "src/common/backend/utils/adt/dbe_scheduler.cpp"
+      ],
+      "hint": "Job creation (create_job_1..4_internal, create_job_raw, CreateEventCommand), attribute mutation (set_attribute_* / set_job_attribute / ALTER EVENT), credential checks, and role-rename/revoke cleanup share OID-vs-Name identity representations and read-only vs write visibility gates."
+    },
+    {
+      "id": "wlm_internode_protocol",
+      "name": "WLM, Pooler & Inter-Node Binary Protocol Parsers",
+      "paths": [
+        "src/gausskernel/cbb/workload",
+        "src/common/backend/pgxc_single/pool",
+        "src/gausskernel/cbb/communication",
+        "src/lib/cm_communication"
+      ],
+      "hint": "Inter-node binary protocol parsers reading frame lengths (get_message) and wire-embedded counts/sizes (pq_getmsgint/pq_getmsgint64) must reconcile embedded sizes with remaining frame bytes before palloc + memcpy."
     }
   ],
   "lifecycle_checklists": [

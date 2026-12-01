@@ -10,72 +10,70 @@ description: >-
   "修完这个bug查一下其他地方有没有类似问题", or "充分排查".
 ---
 
-# GaussDB / openGauss Bug Generalization Skill (v2.0)
+# GaussDB / openGauss Bug Generalization Skill (v2.1)
 
-Systematically hunt for sibling bugs, patch bypasses, and semantic variants in a C++
-database kernel after a bug has been fixed and its root cause is understood — aiming for
-**high auditable recall**, **low false-positive noise**, and **cross-session learning**
-without writing brittle AST pattern rules.
+Systematically hunt for sibling bugs, patch bypasses, fix-induced regressions, and semantic
+variants in a C++ database kernel after a bug has been fixed and its root cause is
+understood — aiming for **high auditable recall**, **low false-positive noise**, **tight
+turn/cost discipline**, and **cross-session learning** without brittle AST rules.
 
-## Core Design Principles (Why This Workflow Works)
+## Core Design Principles
 
-1. **Invariant over Syntax**: Database kernel bugs violate semantic invariants (lock
-   ordering, hash-table/lifetime consistency, enum completeness across execution engines,
-   thread-vs-session state isolation), not simple syntax templates. Always abstract the
-   *violated invariant* and *explicit exclusions* before searching.
-2. **Audit the Patch Itself First (Axis 0)**: Real kernel fixes frequently plug one write
-   or lookup path while leaving an equivalent bypass channel open (e.g., `assign_hook`
-   running before a variable guard, `OpExpr` bypassing a `FuncExpr` walker, raw parse tree
-   vs relcache-inlined tree). Always check patch completeness before fanning out.
-3. **Scoped Multi-Axis Recall + Coverage Ledger**: Scanning 4,500+ C++ files blindly
-   dilutes context and causes turn exhaustion. Decompose recall into explicit orthogonal
-   axes (Patch Bypass, Same-Object Lifecycle, Symmetry & Co-Occurrence Siblings, Symbol
-   Anchors, Cross-Module Semantics) and log every checked target in an auditable
-   **Coverage Ledger**.
-4. **Decouple Hunting from Judging (+ Optional Dynamic Proof)**: An agent told to "find
-   bugs" has an overcorrection bias. Every Hunter suspect must survive an independent
-   **Skeptic** subagent loaded with team `learned-invariants.json` whose sole job is to
-   disprove it. When a Debug/ASan test instance is available, dynamically run minimal SQL
-   reproducers to upgrade `P1` suspects to **0-FP `P0 Verified`**.
-5. **Navigation Tools & Turn Discipline**: Prefer `clangd-mcp` (see
-   `references/clangd-integration.md`) when available; otherwise combine
-   `extract_seed_context.py` + batched `git grep` + targeted `read_file` by line range.
+1. **Invariant over Syntax**: Kernel bugs violate semantic invariants (lock ordering,
+   lifetime/registry consistency, enum completeness, thread-vs-session isolation, bounds vs
+   payload framing). Abstract the *violated invariant* and *explicit exclusions* before scanning.
+2. **Audit the Patch Itself First (Axis 0)**: Kernel fixes often leave an equivalent bypass
+   channel open OR introduce an **over-restriction regression** that breaks legitimate
+   variable-size callers, special topologies, or valid sibling paths.
+3. **Orchestrator / Hunter / Skeptic Separation**: The main orchestrator MUST NOT perform
+   exhaustive code scanning itself (target **≤12 main turns**). Delegate axis sweeps to
+   **2–3 foreground parallel Hunters** (≤15 tool turns each), then route all `SUSPECT`s to
+   **1 independent foreground Skeptic** (≤18 tool turns) loaded with `learned-invariants.json`.
+4. **Foreground Parallelism & Native Tools**: Always spawn subagents in the **foreground**
+   (`run_in_background: false`) in a single batched turn — never launch background subagents
+   and never end a turn with "waiting for subagents" text (which terminates headless `-p` runs
+   prematurely). Prefer batched native `Read(offset, limit)` and `Grep` over `Bash` loops, and
+   never write temp files to `/tmp` (not portable on Windows).
+5. **Strict Contract Scope & Tiering**: Only findings within the Defect Contract (or Axis 0
+   bypass/regression) belong in Section 2 (`P0`/`P1`/`P2`). Out-of-scope bugs noticed along
+   the way go into Section 3 ("Incidental / Out-of-Scope Observations").
 
 ---
 
 ## End-to-End Workflow (Stages 0 – 5)
 
-### Stage 0: Extract Seed Context & Load Team Memory (Deterministic)
+### Stage 0: Extract Seed Context & Load Team Memory (Single Turn)
 
-Run the bundled scripts first so the agent starts with ground-truth facts instead of blind
-grepping:
+In **one parallel batch**, read needed reference files and run BOTH bundled scripts:
 
 ```bash
 python "<skill-dir>/scripts/extract_seed_context.py" --repo "<repo-path>" --commit "<commit-sha>"
 python "<skill-dir>/scripts/manage_memory.py" query-invariants --subsystems "<matched-subsystems>"
 ```
 
-`extract_seed_context.py` outputs:
-- Commit metadata, unified diff, changed function line spans, and identifier anchors,
-- Matched architectural families from `references/kernel-symmetry-map.json`,
-- **Real historical git co-change files** (files repeatedly modified in the same commits),
-- **Caller co-occurrence siblings** (sibling symbols/functions appearing near the seed
-  symbols in callers, even if absent from the static symmetry map).
+`extract_seed_context.py` (v2.1) outputs compact JSON containing:
+- Commit metadata, unified diff, clean `changed_hunk_spans`, and comment/string-stripped
+  `anchors` (with newly added functions prioritized in `modified_function_names`),
+- `same_file_sibling_functions` (nearby/prefix-matching siblings in the edited files),
+- `matched_symmetry_families` from `references/kernel-symmetry-map.json`,
+- `historical_cochange_files` and `caller_cooccurrence`.
 
 If the user supplies a patch file instead of a commit SHA, pass `--diff "<patch-file>"`.
+If subsystems are not yet known, pass `--subsystems "global"` first, then re-query once matched.
 
 ---
 
 ### Stage 1: Extract Defect Contract & Calibrate
 
 Read `references/defect-contract-schema.md` and construct a structured **Defect Contract**:
-
-- `invariant`: The exact kernel contract that was violated.
+- `invariant`: Exact kernel contract violated.
 - `trigger_conditions` (`C1..Cn`): Concrete state transitions / preconditions required.
-- `exclusions` (`E1..En`): Explicit safe idioms that must NOT be flagged (incorporate
-  relevant entries from `memory/learned-invariants.json`).
-- `calibration_check`: Verify against the **pre-fix** code of the seed bug that every
-  `C1..Cn` maps to exact lines and no `E1..En` triggers. Refine if calibration fails.
+- `exclusions` (`E1..En`): Safe idioms that must NOT be flagged (include relevant entries
+  from `memory/learned-invariants.json`).
+- `patch_bypass_hypotheses`: Alternate writers/readers/AST surfaces AND over-restriction
+  hypotheses for Axis 0.
+- `calibration_check`: Verify against the **pre-fix** seed code (`git show <sha>^:<file>` or
+  diff `-` lines) that every `C1..Cn` maps to exact lines and no `E1..En` triggers.
 
 ---
 
@@ -83,73 +81,60 @@ Read `references/defect-contract-schema.md` and construct a structured **Defect 
 
 Plan **2 to 5 orthogonal expansion axes** (skip axes that genuinely do not apply):
 
-- **Axis 0 — Patch Completeness & Bypass Audit (Mandatory)**:
-  Audit the seed fix itself for:
-  1. Equivalent write/read channels bypassing the new guard (e.g., `assign_hook` / `check_hook`
-     / helper wrappers),
-  2. Equivalent AST/enum/type siblings missed in the fix (e.g., `OpExpr` vs `FuncExpr`,
-     `JOIN_RIGHT` vs `JOIN_RIGHT_ANTI_FULL`),
-  3. Surface mismatch between check-time and execution-time representations (e.g., raw tree
-     vs relcache/inlined/rewritten tree),
-  4. Error/early-return paths (`PG_CATCH`, `ereport`, `Reset`, `tearDown`) inside the same
-     function or class.
-- **Axis A — Same-Object / Same-Subsystem Full Lifecycle**: Every remaining branch,
-  cleanup, rescan, abort, redo/undo, and session-switch touching the same struct, enum,
-  hash table, lock, or buffer.
-- **Axis B — Kernel Symmetry & Co-Occurrence Siblings**: Parallel modules from
-  `references/kernel-symmetry-map.json` PLUS `historical_cochange_files` and
-  `caller_cooccurrence` returned by Stage 0.
-- **Axis C — Symbol / API / Type Anchors**: Targeted `clangd` `find_references` (or
-  `git grep`) on the specific enum value, API primitive, macro, or typedef.
-- **Axis D — Cross-Module Semantic Siblings**: Modules outside the seed directory
-  implementing the same semantic pattern under different names.
-
-Initialize the **Coverage Ledger** with all planned targets.
+- **Axis 0 — Patch Completeness, Bypass & Regression Audit (Mandatory)**:
+  1. Equivalent write/read channels bypassing the new guard (`assign_hook`, helpers, setters),
+  2. Equivalent AST/enum/type siblings missed (`OpExpr` vs `FuncExpr`, `JOIN_RIGHT` vs `JOIN_RIGHT_ANTI_FULL`),
+  3. Surface mismatch between check-time and execution-time representations (raw vs inlined/relcache),
+  4. Error/early-return paths (`PG_CATCH`, `ereport`, `Reset`, `tearDown`),
+  5. **Fix-induced over-restriction / regression**: Does the added cap, check, or guard break
+     legitimate variable-size payloads, special topologies, or valid sibling callers?
+- **Axis A — Same-Object / Same-Subsystem Full Lifecycle**: Remaining branches, cleanup,
+  rescan, abort, redo/undo, and session-switch touching the same struct/enum/lock/table.
+- **Axis B — Kernel Symmetry & Co-Occurrence Siblings**: `matched_symmetry_families`,
+  `same_file_sibling_functions`, `historical_cochange_files`, and `caller_cooccurrence`.
+- **Axis C — Symbol / API / Type Anchors**: Targeted `clangd` `find_references` (if
+  configured) or `Grep` on the exact enum, API primitive, macro, or typedef.
+- **Axis D — Cross-Module Semantic Siblings**: Other kernel modules implementing the same
+  semantic pattern under different names.
 
 ---
 
-### Stage 3: Parallel Hunter Investigation (Semi-Formal Certificates + Budget Guard)
+### Stage 3: Consolidated Foreground Hunters (≤15 Turns Each)
 
 Read `references/hunter-certificate-protocol.md`.
 
-For multi-axis scans, launch parallel read-only **Hunter subagents** (one per axis or
-axis group). Enforce **turn discipline**: batch `Read`/`Grep` calls in parallel per turn,
-read exact function line spans rather than whole 10k-line files, and emit `ABSTAIN` when
-macros/callbacks prevent full verification.
+Consolidate planned axes into **2–3 foreground Hunter subagents** (`run_in_background: false`,
+launched together in **one** orchestrator turn):
+- **Hunter 1**: Axis 0 (Patch Bypass & Over-Restriction Regression) + Axis A (Same-Object Lifecycle)
+- **Hunter 2**: Axis B (Symmetry / Co-Change / Same-File Siblings) + Axis C (Symbol Anchors)
+- **Hunter 3 (optional)**: Axis D (Cross-Module Semantics — only if applicable)
 
-Every `SUSPECT` **must** carry a **Semi-Formal Logical Certificate**:
-- Exact `file:line` execution chain,
-- Explicit `C1..Cn` satisfaction and `E1..En` rebuttal,
-- Concrete trigger scenario (SQL / protocol sequence / thread interleaving / input),
-- Observed `#ifdef` compile guards and runtime gates.
+Give each Hunter the Defect Contract, exact target list, Stage 0 file/line anchors, relevant
+`learned-invariants.json` entries, and an explicit **≤15 tool-turn budget** using batched native
+`Read(offset, limit)` and `Grep`. Every `SUSPECT` **must** carry a Semi-Formal Logical
+Certificate (`file:line` chain, `C1..Cn` mapping, `E1..En` rebuttal, trigger, `#ifdef`/GUC guards),
+plus a Coverage Table of all checked targets.
 
 ---
 
 ### Stage 4: Adversarial Skeptic Verification + Optional Dynamic Proof
 
-#### Stage 4a — Independent Skeptic Subagent (Mandatory)
+#### Stage 4a — Consolidated Independent Skeptic (Mandatory, ≤18 Turns)
 Read `references/skeptic-verification-protocol.md`.
 
-**Never report raw Hunter suspects directly.** Spawn an independent **Skeptic subagent**
-with fresh context, giving it:
-- The Hunter's `SUSPECT` certificates,
+**Never report raw Hunter suspects directly.** Spawn **1 independent foreground Skeptic
+subagent** (`run_in_background: false`; split into 2 only if `>8` suspects) with fresh context,
+giving it:
+- All Hunter `SUSPECT` certificates,
 - Relevant entries from `memory/learned-invariants.json`,
-- Sole objective: **disprove each suspect** along all 7 adversarial dimensions (line
-  accuracy, caller reachability, locking/single-thread phase, `MemoryContext` ownership,
-  type width/bounds, `#ifdef`/deployment scope, intentional design tradeoff).
-
-Verdicts: `SURVIVED` (`P1` / `P2`), `REFUTED` (suppressed into Coverage Ledger), or
-`ABSTAIN`.
+- Explicit **≤18 tool-turn budget** (batch native `Read` calls across all suspects first),
+- Sole objective: **disprove each suspect** along all 7 adversarial dimensions and assign
+  `SURVIVED` (`P1` / `P2` / `INCIDENTAL`), `REFUTED`, or `ABSTAIN`.
 
 #### Stage 4b — Dynamic Sandbox Verification (Optional, P1 → P0)
-Read `references/dynamic-verifier-protocol.md`.
-
-If a Debug/ASan/TSan openGauss/GaussDB test instance is configured (via env vars or user
-flag) and a `SURVIVED` finding is triggerable via SQL, generate a minimal `.sql` repro
-and execute `scripts/verify_sql_repro.py`:
-- Crash / `Assert` / Sanitizer / confirmed wrong result → upgrade to **`P0 Verified`**
-  (0% false-positive rate).
-- Not reproduced → attach execution output and keep `P1` or downgrade to `ABSTAIN`.
+Read `references/dynamic-verifier-protocol.md`. Only run if `GAUSS_SANDBOX_HOST`,
+`GAUSS_SANDBOX_PORT`, `GAUSS_SANDBOX_DB`, and `GAUSS_SANDBOX_USER` are explicitly set;
+otherwise state `NO_SANDBOX_CONFIGURED` and proceed directly to Stage 5.
 
 ---
 
@@ -157,30 +142,24 @@ and execute `scripts/verify_sql_repro.py`:
 
 Format the final report strictly using `references/report-template.md`:
 1. Seed Summary & Defect Contract (with Calibration status),
-2. Verified & High-Confidence Findings (`P0` / `P1` / `P2` — `SURVIVED` only),
-3. Abstained items (if any),
-4. Auditable Coverage Ledger (all axes, including `CLEARED` and `REFUTED` with `file:line`),
-5. **Knowledge Flywheel Capture**: When the user confirms findings or marks a false
-   positive with a kernel invariant, persist it via:
-   ```bash
-   python "<skill-dir>/scripts/manage_memory.py" add-invariant ...
-   python "<skill-dir>/scripts/manage_memory.py" save-contract ...
-   ```
+2. Verified Findings (`P0` / `P1` / `P2` — `SURVIVED` and **within Defect Contract scope** only),
+3. Abstained items & Incidental / Out-of-Scope Observations (if any),
+4. Auditable Coverage Ledger (all axes, `SURVIVED` / `REFUTED` / `CLEARED` / `ABSTAIN` with `file:line`),
+5. Signal Summary & Suggested New Invariants (run `manage_memory.py add-invariant` /
+   `save-contract` only when persisting user-confirmed facts or when not in read-only mode).
 
 ---
 
 ## Bundled Resources
 
-- `scripts/extract_seed_context.py` — Deterministic diff, function-span, git co-change,
-  caller co-occurrence, and symmetry extractor (stdlib Python 3).
-- `scripts/manage_memory.py` — Knowledge Flywheel CLI for `memory/learned-invariants.json`
-  and `memory/contracts/`.
+- `scripts/extract_seed_context.py` — Deterministic Stage 0 extractor v2.1 (Python 3 stdlib).
+- `scripts/manage_memory.py` — Knowledge Flywheel CLI (`memory/learned-invariants.json`, `memory/contracts/`).
 - `scripts/verify_sql_repro.py` — Optional Stage 4b SQL sandbox reproducer harness.
-- `references/kernel-symmetry-map.json` — 12 GaussDB/openGauss architectural families.
+- `references/kernel-symmetry-map.json` — 14 GaussDB/openGauss architectural symmetry families.
 - `references/defect-contract-schema.md` — Stage 1 schema & calibration rules.
-- `references/hunter-certificate-protocol.md` — Stage 3 semi-formal proof & turn budget.
-- `references/skeptic-verification-protocol.md` — Stage 4a adversarial 7-dim checklist.
-- `references/dynamic-verifier-protocol.md` — Stage 4b dynamic SQL/ASan verification guide.
-- `references/clangd-integration.md` — Plugging in `compile_commands.json` + `clangd-mcp`.
+- `references/hunter-certificate-protocol.md` — Stage 3 semi-formal proof & ≤15-turn budget.
+- `references/skeptic-verification-protocol.md` — Stage 4a 7-dim checklist, ≤18-turn budget & tier rubric.
+- `references/dynamic-verifier-protocol.md` — Optional Stage 4b SQL/ASan verification guide.
+- `references/clangd-integration.md` — Optional `compile_commands.json` + `clangd-mcp` setup.
 - `references/report-template.md` — Stage 5 report & Coverage Ledger template.
-- `evals/golden_set.json` — 5 verified openGauss benchmark cases for regression evaluation.
+- `evals/golden_set.json` & `evals/rsi_suite.json` — Benchmark suites; `evals/rsi_eval.py` — Claude RSI harness.

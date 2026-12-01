@@ -1,4 +1,4 @@
-# Stage 5: Final Report & Coverage Ledger Template (v2.0)
+# Stage 5: Final Report & Coverage Ledger Template (v2.1)
 
 Always structure the final output as follows:
 
@@ -13,26 +13,29 @@ Always structure the final output as follows:
 
 ## 2. Verified & High-Confidence Findings
 
-> Only findings that survived adversarial Skeptic verification appear here.
+> Only findings within the Defect Contract (or Axis 0 bypass/regression) that survived
+> adversarial Skeptic verification appear here.
 > Severity tiers:
 > - **`P0 Verified`**: Dynamically reproduced in sandbox (0% FP)
 > - **`P1 High-Confidence`**: Statically survived Skeptic, Release impact
-> - **`P2 Secondary / Debug`**: Debug-Assert-only or narrow/conditional scope
+> - **`P2 Secondary / Debug`**: Debug-Assert-only or narrow/conditional/high-prereq scope
 > If 0 findings survived, state clearly: **"No unfixed sibling bugs survived Skeptic verification."**
 
 ### [P0 / P1 / P2] Finding #<N>: <title>
-- **Axis**: `<Axis 0 (Patch Bypass) | Axis A | Axis B | Axis C | Axis D>`
+- **Axis**: `<Axis 0 (Patch Bypass / Regression) | Axis A | Axis B | Axis C | Axis D>`
 - **Location**: `<file:line>` (`<function>`)
 - **Scope / Guards**: `<e.g., Centralized & Distributed / #ifdef ENABLE_MULTIPLE_NODES only / Debug-only>`
 - **Verified Trigger Chain**:
   1. `<file:line>` — ...
   2. `<file:line>` — ...
 - **Skeptic Adversarial Notes**: <defenses checked & why they do not prevent the bug>
-- **Dynamic Proof (if Stage 4b ran)**: `<SQL repro & observed crash/error, or "Static only">`
+- **Dynamic Proof (if Stage 4b ran)**: `<SQL repro & observed crash/error, or "Static only (NO_SANDBOX_CONFIGURED)">`
 - **Recommended Fix**: <minimal, idiomatic kernel fix>
 
-## 3. Abstained / Needs Confirmation (Optional)
-- Include only if genuinely non-trivial ambiguity remains; omit if empty.
+## 3. Abstained & Incidental Observations (Optional)
+- **Abstained**: Include if genuinely non-trivial static ambiguity remains.
+- **Incidental / Out-of-Scope Observations**: Genuine bugs noticed outside the seed's Defect Contract (kept separate from Section 2 sibling findings).
+- Omit Section 3 if both are empty.
 
 ## 4. Auditable Coverage Ledger
 
@@ -40,6 +43,6 @@ Always structure the final output as follows:
 | :--- | :--- | :--- | :--- |
 
 ## 5. Signal Summary & Knowledge Flywheel
-- Planned Targets: `<X>` | Hunter Suspects: `<Y>` | Skeptic Refuted (FPs filtered): `<Z>` | Final Findings: `P0=<a/> P1=<b> P2=<c>`
+- Planned Targets: `<X>` | Hunter Suspects: `<Y>` | Skeptic Refuted (FPs filtered): `<Z>` | Abstained: `<d>` | Final Findings: `P0=<a> P1=<b> P2=<c>`
 - **Suggested New Invariants to Save** (if Skeptic uncovered reusable kernel facts): <list or "None">
 ```
