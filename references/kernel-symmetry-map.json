@@ -1,6 +1,6 @@
 {
-  "schema_version": "2.1",
-  "description": "GaussDB / openGauss C++ kernel architectural symmetry map (v2.1). Extend whenever new storage engines, distributed components, or execution paths are added.",
+  "schema_version": "3.0",
+  "description": "GaussDB / openGauss C++ kernel architectural symmetry map (v3.0). Extend whenever new storage engines, distributed components, or execution paths are added.",
   "families": [
     {
       "id": "storage_engines",
@@ -188,6 +188,29 @@
         "src/lib/cm_communication"
       ],
       "hint": "Inter-node binary protocol parsers reading frame lengths (get_message) and wire-embedded counts/sizes (pq_getmsgint/pq_getmsgint64) must reconcile embedded sizes with remaining frame bytes before palloc + memcpy."
+    },
+    {
+      "id": "htap_imcs_ddl",
+      "name": "HTAP / IMCStore & DDL Pass-Ordering Guards",
+      "paths": [
+        "src/gausskernel/storage/htap",
+        "src/gausskernel/optimizer/commands/tablecmds.cpp",
+        "src/common/backend/utils/misc/reloptions.cpp",
+        "src/gausskernel/storage/access/transam/xact.cpp"
+      ],
+      "hint": "ATController runs ATPrepCmd guards in Phase 1 before executing Phase 2 passes in ascending order (AT_PASS_ADD_CONSTR=7 precedes AT_PASS_MISC=9); DDL guards checking RelHasImcs or reloptions ('collate') must hold across multi-subcommand composition and reloption setters."
+    },
+    {
+      "id": "fenced_udf_admin_builtins",
+      "name": "Fenced UDF, Admin Builtins & Upgrade-vs-Initdb ACLs",
+      "paths": [
+        "src/gausskernel/process/postmaster/fencedudf.cpp",
+        "src/common/backend/utils/adt/misc.cpp",
+        "src/gausskernel/storage/access/transam/xlogfuncs.cpp",
+        "src/common/backend/utils/adt/genfile.cpp",
+        "src/include/catalog/upgrade_sql"
+      ],
+      "hint": "pg_catalog builtins default to PUBLIC EXECUTE on fresh initdb clusters; destructive branches (kill/popen/system/signal/xlog) must enforce runtime superuser()/role checks, and upgrade-SQL REVOKEs must stay consistent with initdb/read-only monitoring branches."
     }
   ],
   "lifecycle_checklists": [

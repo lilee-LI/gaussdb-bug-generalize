@@ -81,6 +81,30 @@
       "evidence": "src/common/backend/catalog/gs_job_attribute.cpp:92-98,281-305; src/include/catalog/gs_job_attribute.h:245",
       "impact": "build-fact",
       "added_at": "2026-12-01"
+    },
+    {
+      "id": "INV-011",
+      "subsystems": ["global", "fenced_udf_admin_builtins"],
+      "statement": "simple_heap_update blocks updates to builtin catalog tuples (< FirstBootstrapObjectId) unless IsInplaceUpgrade=on; fresh initdb clusters leave pg_catalog builtins with PUBLIC EXECUTE, so dangerous branches must be runtime-gated (superuser() = superuser_arg || systemDBA_arg), and upgrade-SQL REVOKE ALL causes ACL divergence when harmless read-only branches exist.",
+      "evidence": "src/gausskernel/storage/access/heap/heapam.cpp:6244-6249; src/common/backend/utils/misc/superuser.cpp:36",
+      "impact": "build-fact",
+      "added_at": "2026-12-01"
+    },
+    {
+      "id": "INV-012",
+      "subsystems": ["fenced_udf_admin_builtins", "threadpool_session_guc"],
+      "statement": "pg_terminate_session and pg_cancel_session (tid != sid) enforce authorization via ThreadPoolSessControl::SendSignal -> CheckPermissionForSendSignal; all pg_enable/disable_delay_{xlog,ddl}_recycle functions call pg_check_xlog_func_permission().",
+      "evidence": "src/gausskernel/process/threadpool/threadpool_sessctl.cpp:209-231; src/gausskernel/storage/access/transam/xlogfuncs.cpp:911-964",
+      "impact": "skeptic-exemption",
+      "added_at": "2026-12-01"
+    },
+    {
+      "id": "INV-013",
+      "subsystems": ["htap_imcs_ddl", "ddl_expression_privilege"],
+      "statement": "ATController evaluates all ATPrepCmd guards in Phase 1 before executing Phase 2 passes in ascending order (AT_PASS_DROP=0 ... AT_PASS_ADD_CONSTR=7 [AT_Imcstored] ... AT_PASS_MISC=9 [AT_SetCharsetCollate/AT_ConvertCharset]); IMCS descriptors are shared-memory-only (empty on restart, no IMCU read path without a descriptor).",
+      "evidence": "src/include/commands/tablecmds.h:48-60; src/gausskernel/optimizer/commands/tablecmds.cpp:8493-8503,9247; src/gausskernel/storage/htap/imcs_hash_table.cpp:74-98",
+      "impact": "build-fact",
+      "added_at": "2026-12-01"
     }
   ]
 }

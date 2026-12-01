@@ -1,6 +1,6 @@
 {
-  "schema_version": "1.0",
-  "description": "RSI (Recursive Self-Improvement) benchmark suite of unseen openGauss-server bugfix commits (disjoint from golden_set.json).",
+  "schema_version": "2.0",
+  "description": "RSI (Recursive Self-Improvement) benchmark suite of 7 unseen openGauss-server bugfix commits (5 dev + 2 blind holdout, disjoint from golden_set.json).",
   "repo_hint": "openGauss-server",
   "cases": [
     {
@@ -18,11 +18,39 @@
       "title": "Validate credential ownership for external jobs"
     },
     {
+      "id": "dev-3-online-ddl-return",
+      "split": "dev",
+      "commit": "7a7c8e6d23",
+      "bug_class": "control-flow-ub",
+      "title": "Add missing return statement in ScanDeltaLogForMergePartition"
+    },
+    {
+      "id": "dev-4-fenced-udf-priv",
+      "split": "dev",
+      "commit": "969a39a4d3",
+      "bug_class": "security-privilege",
+      "title": "Restrict fenced_udf_process KILL_WORK to superuser"
+    },
+    {
+      "id": "dev-5-imcs-charset-ddl",
+      "split": "dev",
+      "commit": "43e74880d6",
+      "bug_class": "ddl-state-guard",
+      "title": "Block charset changes on IMCS tables in 35k-line tablecmds.cpp"
+    },
+    {
       "id": "holdout-1-opfusion-describe",
       "split": "holdout",
       "commit": "e48a0516c3",
       "bug_class": "null-deref-protocol",
       "title": "Describe message null check for m_psrc in opfusion"
+    },
+    {
+      "id": "holdout-2-realtime-rto-failover",
+      "split": "holdout",
+      "commit": "bd61ee7e68",
+      "bug_class": "ha-redo-concurrency",
+      "title": "Realtime build failover sync xact handoff in ondemand_extreme_rto"
     }
   ]
 }

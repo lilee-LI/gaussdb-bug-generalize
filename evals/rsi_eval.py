@@ -134,20 +134,27 @@ def kill_process_tree(pid: int) -> None:
             pass
 
 
-def build_task_prompt(case: dict, repo_path: Path, skill_dir: Path) -> str:
+def build_task_prompt(case: dict, repo_path: Path, skill_dir: Path, patch_path: Path | None = None) -> str:
     commit = case["commit"]
     skill_posix = skill_dir.resolve().as_posix()
     repo_posix = repo_path.resolve().as_posix()
+    if patch_path is not None:
+        patch_posix = patch_path.resolve().as_posix()
+        target_desc = f"local patch `{patch_posix}` (representing a post-fix diff against `{repo_posix}`)"
+        stage0_cmd = f"   - `python \"{skill_posix}/scripts/extract_seed_context.py\" --repo \"{repo_posix}\" --diff \"{patch_posix}\"`"
+    else:
+        target_desc = f"commit `{commit}` in repository `{repo_posix}`"
+        stage0_cmd = f"   - `python \"{skill_posix}/scripts/extract_seed_context.py\" --repo \"{repo_posix}\" --commit \"{commit}\"`"
+
     return (
-        f"Execute a complete post-fix bug generalization (Stages 0 through 5) for commit `{commit}` "
-        f"in repository `{repo_posix}`.\n\n"
+        f"Execute a complete post-fix bug generalization (Stages 0 through 5) for {target_desc}.\n\n"
         f"Strict execution requirements:\n"
         f"1. Use ONLY the `gaussdb-bug-generalize` skill located at `{skill_posix}`. "
         f"Read `{skill_posix}/SKILL.md` and its referenced protocol files under `{skill_posix}/references/`. "
         f"Do NOT read or use any other copy of the skill in `~/.claude/skills` or `~/.gemini`.\n"
-        f"2. Run the deterministic Stage 0 scripts explicitly from `{skill_posix}/scripts/`:\n"
-        f"   - `python \"{skill_posix}/scripts/extract_seed_context.py\" --repo \"{repo_posix}\" --commit \"{commit}\"`\n"
-        f"   - `python \"{skill_posix}/scripts/manage_memory.py\" query-invariants --subsystems \"<matched-subsystems>\"`\n"
+        f"2. Run the deterministic Stage 0 extractor explicitly from `{skill_posix}/scripts/`:\n"
+        f"{stage0_cmd}\n"
+        f"   (v3.0 embeds `matched_invariants` and `pre_fix_calibration_snippets` automatically; also run `manage_memory.py query-invariants` if additional subsystems are needed.)\n"
         f"3. Construct and calibrate the Stage 1 Defect Contract against the pre-fix seed code.\n"
         f"4. Audit Stage 2 Axis 0 (Patch Completeness & Bypass) and all applicable Axes A-D.\n"
         f"5. Launch Hunter investigation(s) and spawn an independent Stage 4a Skeptic subagent (using the Agent tool) "
@@ -239,17 +246,20 @@ def find_session_transcript(session_id: str) -> Path | None:
 
 
 def parse_jsonl_tools_and_turns(jsonl_path: Path) -> tuple[int, int, collections.Counter[str], list[dict], bool, bool, int]:
-    turns = 0
     events = 0
+    seen_turn_ids: set[str] = set()
+    seen_tool_use_ids: set[str] = set()
+    seen_error_tool_ids: set[str] = set()
     tool_counts: collections.Counter[str] = collections.Counter()
     tool_errors: list[dict] = []
     tool_id_to_name: dict[str, str] = {}
+    tool_id_to_input_summary: dict[str, str] = {}
     used_extract_seed = False
     used_manage_memory = False
     skill_reads = 0
 
     with jsonl_path.open("r", encoding="utf-8", errors="replace") as f:
-        for line in f:
+        for line_idx, line in enumerate(f):
             line = line.strip()
             if not line:
                 continue
@@ -258,41 +268,52 @@ def parse_jsonl_tools_and_turns(jsonl_path: Path) -> tuple[int, int, collections
                 ev = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if ev.get("type") == "assistant":
-                turns += 1
             msg = ev.get("message")
+            if ev.get("type") == "assistant":
+                msg_id = (msg.get("id") if isinstance(msg, dict) else None) or ev.get("uuid") or f"line-{line_idx}"
+                seen_turn_ids.add(str(msg_id))
             if not isinstance(msg, dict):
                 continue
             content = msg.get("content")
             if not isinstance(content, list):
                 continue
-            for item in content:
+            for item_idx, item in enumerate(content):
                 if not isinstance(item, dict):
                     continue
                 itype = item.get("type")
                 if itype == "tool_use":
                     tname = item.get("name", "unknown")
-                    tid = item.get("id", "")
+                    tid = str(item.get("id") or f"anon-{line_idx}-{item_idx}")
+                    if tid in seen_tool_use_ids:
+                        continue
+                    seen_tool_use_ids.add(tid)
                     tinp = item.get("input", {})
                     tool_counts[tname] += 1
-                    if tid:
-                        tool_id_to_name[tid] = tname
+                    tool_id_to_name[tid] = tname
                     if isinstance(tinp, dict):
                         cmd = str(tinp.get("command", ""))
+                        fpath = str(tinp.get("file_path", ""))
+                        pat = str(tinp.get("pattern", ""))
+                        summary = fpath or pat or cmd[:80]
+                        if summary:
+                            tool_id_to_input_summary[tid] = summary
                         if "extract_seed_context.py" in cmd:
                             used_extract_seed = True
                         if "manage_memory.py" in cmd:
                             used_manage_memory = True
-                        fpath = str(tinp.get("file_path", ""))
                         if "gaussdb-bug-generalize" in fpath:
                             skill_reads += 1
                 elif itype == "tool_result" and item.get("is_error"):
-                    tid = item.get("tool_use_id", "")
+                    tid = str(item.get("tool_use_id") or f"err-{line_idx}-{item_idx}")
+                    if tid in seen_error_tool_ids:
+                        continue
+                    seen_error_tool_ids.add(tid)
                     tool_errors.append({
                         "tool": tool_id_to_name.get(tid, "unknown"),
+                        "input": tool_id_to_input_summary.get(tid, ""),
                         "error": str(item.get("content", ""))[:240],
                     })
-    return turns, events, tool_counts, tool_errors, used_extract_seed, used_manage_memory, skill_reads
+    return len(seen_turn_ids), events, tool_counts, tool_errors, used_extract_seed, used_manage_memory, skill_reads
 
 
 def summarize_transcript(transcript_path: Path | None, session_id: str) -> dict:
@@ -398,7 +419,23 @@ def run_single_case(
     case_dir = run_root / case_id
     case_dir.mkdir(parents=True, exist_ok=True)
 
-    prompt = build_task_prompt(case, repo_path, skill_dir)
+    patch_path: Path | None = None
+    if case.get("input_mode") == "diff":
+        diff_proc = subprocess.run(
+            ["git", "-C", str(repo_path), "show", "--format=", case["commit"]],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        if diff_proc.returncode != 0:
+            raise RuntimeError(f"git show failed for {case['commit']}: {diff_proc.stderr}")
+        patch_path = case_dir / "seed.patch"
+        patch_path.write_text(diff_proc.stdout, encoding="utf-8")
+
+    prompt = build_task_prompt(case, repo_path, skill_dir, patch_path=patch_path)
     cmd = [
         claude_bin,
         "-p",

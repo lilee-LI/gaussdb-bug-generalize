@@ -1,36 +1,41 @@
-# Regression Evaluation Guide (`evals/`)
+# Regression & RSI Evaluation Guide (`evals/`)
 
-`golden_set.json` contains 5 real, verified openGauss-server bugfix cases spanning
-5 distinct kernel defect classes (memory UAF, executor state machine, storage codec
-overflow, multi-thread GUC race, DDL expression privilege).
+- `golden_set.json` — 5 foundational openGauss-server benchmark cases spanning 5 defect classes (memory UAF, executor state machine, storage codec overflow, multi-thread GUC race, DDL expression privilege).
+- `rsi_suite.json` — 7 unseen openGauss-server benchmark cases (`5 dev` + `2 blind holdout`) used to drive Champion/Challenger RSI iterations with `rsi_eval.py`.
 
 ## Metrics to Track Across Skill Iterations
 
-When modifying `SKILL.md`, reference protocols, or switching underlying models:
-1. **Sibling Recall**: Fraction of `expected_true_siblings` recovered by the Skill.
-2. **Skeptic Precision**: Fraction of `SURVIVED` findings that are genuine (and 100%
-   rejection of `known_false_positives_to_reject`).
-3. **Turn Efficiency**: Average tool turns per Hunter/Skeptic run (target: ≤ 12 turns
-   per Hunter with `clangd-mcp` or batched reads).
+1. **Sibling Recall & Patch-Regression Recall**: True sibling bugs, bypasses, and fix-induced regressions recovered within the Defect Contract.
+2. **Skeptic Precision**: Fraction of Section 2 findings that are genuine (zero false positives; out-of-contract observations isolated in Section 3).
+3. **Efficiency & Stability**: Deduplicated main + subagent turns, wall-clock seconds, USD cost, zero tool errors, and 100% protocol compliance (including 0-finding negative controls).
+
+## Automated Claude Code RSI Harness (`rsi_eval.py`)
+
+```bash
+python evals/rsi_eval.py snapshot --skill-dir . --name v3.0 --out-dir .rsi-workspace
+python evals/rsi_eval.py run --run-id v3.0 --suite evals/rsi_suite.json --repo /path/to/openGauss-server --skill-dir .
+python evals/rsi_eval.py compare --champion .rsi-workspace/runs/v2.1-round2-baseline --challenger .rsi-workspace/runs/v3.0-challenger
+```
+
+### Round 1 Scoreboard (`v2.0 → v2.1`, deduplicated telemetry)
+
+| Case | Split | v2.0-champion | v2.1-challenger |
+| :--- | :--- | :--- | :--- |
+| `dev-1-repl-msg-cap` (`6bbabeb1ff`) | `dev` | `32+140=172` turns · `1521.3s` · `\$14.28` · `3 TPs` | **`24+62=86` turns** (`-50%`) · `1037.1s` · `\$10.63` · **`4 TPs`** (`P1=1, P2=3`) |
+| `dev-2-job-cred-owner` (`867867e9de`) | `dev` | `41+70=111` turns · `1623.9s` · `\$14.89` · `3` (1 out-of-contract) | **`30+63=93` turns** · `1180.5s` · `\$12.31` · **`2 in-contract TPs`** |
+| `holdout-1-opfusion-describe` (`e48a0516c3`) | `holdout` | `33+182=215` turns · `1477.3s` · `\$21.10` · `comp=MISS` · `0 TPs` | **`18+55=73` turns** (`-66%`) · `803.0s` · `\$8.38` · **`comp=OK` · `3 TPs`** (`P1=2, P2=1`) |
+
+### Round 2 Scoreboard (`v2.1 → v3.0`, deduplicated telemetry)
+
+| Case | Split | v2.1 Baseline | v3.0 Commercial |
+| :--- | :--- | :--- | :--- |
+| `dev-3-online-ddl-return` (`7a7c8e6d23`) | `dev` | Stalled at `--max-turns 40` (>19m, ad-hoc script) | **`18+51=69` turns** · `632.0s` · `\$6.74` · `comp=OK` · `0` err · `0 FPs` |
+| `dev-4-fenced-udf-priv` (`969a39a4d3`) | `dev` | `16+68=84` turns · `852.3s` · `\$8.66` · `1 TP` (`P2=1`) | **`19+61=80` turns** · `888.2s` · **`\$7.33`** · **`4 TPs`** (`P2=4`, +3 `cbmfuncs.cpp` bugs) |
+| `dev-5-imcs-charset-ddl` (`43e74880d6`) | `dev` | `36+48=84` turns · `1112.6s` · `\$8.63` · `P1=1, P2=1` | `33+68=101` turns · **`958.2s`** · `\$9.79` · **`P2=2`** (severity corrected via IMCS redo proof) |
+| `holdout-2-realtime-rto-failover` (`bd61ee7e68`) | `holdout` | `19+68=87` turns · `1158.5s` · `\$10.26` · `comp=MISS` · `0 FPs` | **`13+44=57` turns** (`-34.5%`) · **`939.2s`** · **`\$7.32`** (`-28.7%`) · **`comp=OK` · `0 FPs`** |
 
 ## Extending for Internal GaussDB
 
 Add 5–10 internal GaussDB historical bugs where an initial patch missed a sibling path
-(e.g., Ustore/DSS/DMS/distributed 2PC) into `golden_set.json` to keep the skill
-calibrated to your internal codebase.
-
-## Automated Claude Code RSI Harness (`rsi_eval.py`)
-
-`rsi_suite.json` holds 3 unseen `openGauss-server` commits (2 `dev` + 1 blind `holdout`)
-for Champion/Challenger evolution via `rsi_eval.py`:
-
-```bash
-python evals/rsi_eval.py snapshot --skill-dir . --name v2.1 --out-dir .rsi-workspace
-python evals/rsi_eval.py run --run-id v2.1 --suite evals/rsi_suite.json --repo /path/to/openGauss-server --skill-dir .
-python evals/rsi_eval.py compare --champion .rsi-workspace/runs/v2.0-champion --challenger .rsi-workspace/runs/v2.1-challenger
-```
-
-### Verified v2.0 → v2.1 Evolution Results (`openGauss-server`)
-- **Total verified in-contract TPs**: `6` → **`9`** (+50%; 0 FPs across both versions)
-- **Protocol compliance**: `2/3` → **`3/3`** (eliminated v2.0's background-subagent premature exit on blind holdout `e48a0516c3`, which recovered 3 real findings including `OpFusion::checkLogStatement` NULL deref and `lightProxy::runMsg` UAF)
-- **Efficiency**: Total turns `1,812` → `1,326` (-26.8%), wall time `4,622.5s` → `3,020.6s` (-34.7%), cost `$50.27` → `$31.32` (-37.7%)
+(e.g., Ustore/DSS/DMS/distributed 2PC) into `golden_set.json` or `rsi_suite.json` to keep
+the skill calibrated to your internal codebase.
