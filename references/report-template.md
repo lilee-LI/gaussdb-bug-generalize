@@ -1,16 +1,16 @@
-# Stage 5: Final Report & Coverage Ledger Template (v4.0)
+# Stage 5: Final Report & Coverage Ledger Template (v4.1)
 
 Always structure the final output as follows:
 
 ```markdown
-# Bug Generalization Report — `<seed_commit>` (`<short title>`)
+# Bug Generalization Report — `<seed_commit or pre-fix file:line>` (`<short title>`)
 
 ## 1. Seed & Defect Contract
-- **Seed**: `<commit>` (`<file:line>`) — <1-sentence root cause>
+- **Seed**: `<commit | pre-fix file:line>` (`<file:line>`) — <1-sentence root cause>
 - **Violated Invariant**: <from Defect Contract>
 - **Key Exclusions**: <bullets, noting any loaded from `memory/learned-invariants.json`>
 - **Pre-Fix Calibration**: Passed (`<seed file:line>`)
-- **Axis 0 Patch-Bypass & Regression Audit**: <1-sentence summary of bypass & regression checks>
+- **Axis 0 Patch-Bypass / Fix-Design Audit**: <1-sentence summary of bypass & regression checks, or pre-fix design boundaries>
 
 ## 2. Verified & High-Confidence Findings
 

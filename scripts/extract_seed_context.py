@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """
-Deterministic seed-context extractor (v4.0) for gaussdb-bug-generalize skill.
+Deterministic seed-context extractor (v4.1) for gaussdb-bug-generalize skill.
 Zero third-party dependencies (Python 3 stdlib only).
 
-Upgrades in v4.0:
-- Balanced multi-file diff budgeting (--max-diff-lines default 360) + file_diff_stats so
-  every changed file stays visible on multi-file commits.
-- Round-robin multi-file pre_fix_calibration_snippets (up to 6) & same_file_sibling_functions
-  (up to 20 across 6 source files ordered by hunk count).
-- Excludes generic PG/C helpers (u_sess, StringInfo*, appendStringInfo*) and static internal
-  helpers from caller_cooccurrence so external-call queries yield high-signal callers.
-- Resolves 1-hop related_symmetry_families from kernel-symmetry-map.json for Axis D.
+Supports 3 input modes:
+  1. --commit <sha>                   Post-fix git commit
+  2. --diff <patch-file>              Pre-commit / MR unified diff
+  3. --location <file[:start-end]>    Pre-fix / unfixed RCA-only mode (no patch required!)
+     [--func <name>] [--symbol <sym>] [--rca "<summary>"]
 
-Retains v3.0 capabilities: macro/comment/string filtering, fallback_body_identifiers for
-1-line diffs, matched_invariants (--with-invariants default True), and --out.
+Upgrades in v4.1:
+- Native Pre-Fix RCA-only mode (`--location`, `--func`, `--symbol`, `--rca`): builds an
+  isomorphic Stage 0 JSON directly from current workspace source files so users can run
+  full multi-axis generalization BEFORE writing a fix.
+
+Retains v4.0 capabilities: balanced multi-file diff budgeting (--max-diff-lines default 360),
+round-robin pre_fix_calibration_snippets & same_file_sibling_functions, non-static
+caller_cooccurrence, 1-hop related_symmetry_families, macro/comment filtering, and
+matched_invariants (--with-invariants default True).
 """
 
 import argparse
@@ -778,11 +782,167 @@ def build_balanced_diff_excerpt(diff_text: str, max_diff_lines: int) -> tuple[st
     return "\n".join(excerpt_lines), stats, True
 
 
+def parse_location_spec(spec: str) -> tuple[str, int | None, int | None]:
+    """Parse `<rel_path>[:<line>|<start>-<end>]` into (posix_path, start_line, end_line)."""
+    raw = spec.strip()
+    m = re.match(r"^(.+?):(\d+)(?:-(\d+))?$", raw)
+    if m:
+        rel = m.group(1).strip().replace("\\", "/").lstrip("./")
+        lo = int(m.group(2))
+        hi = int(m.group(3)) if m.group(3) else lo
+        if hi < lo:
+            lo, hi = hi, lo
+        return rel, lo, hi
+    return raw.replace("\\", "/").lstrip("./"), None, None
+
+
+def _find_enclosing_function(lines: list[str], target_line: int) -> tuple[str, str | None, bool]:
+    """Scan upward from `target_line` (1-based) to locate the enclosing C/C++ function header."""
+    start_idx = min(len(lines), max(1, target_line)) - 1
+    floor_idx = max(0, start_idx - 200)
+    for idx in range(start_idx, floor_idx - 1, -1):
+        line = lines[idx]
+        if not line or line.startswith((" ", "\t", "#", "/", "*", "}", "{")):
+            continue
+        m = FUNC_DEF_RE.match(line)
+        if not m:
+            continue
+        fname = m.group(1).split("::")[-1]
+        if len(fname) < 4 or fname in CPP_STOPWORDS or fname in CONTROL_KEYWORDS or fname.isupper():
+            continue
+        return line.strip()[:120], fname, is_static_decl(line)
+    return "", None, False
+
+
+def extract_pre_fix_location_context(
+    repo: str,
+    locations: list[str],
+    funcs: list[str],
+    symbols: list[str],
+) -> tuple[list[str], dict, list[dict], list[dict]]:
+    """Build changed_files, anchors, hunk_spans, and calibration snippets directly from workspace files."""
+    changed_files: list[str] = []
+    hunk_spans: list[dict] = []
+    snippets: list[dict] = []
+    hunk_headers: list[str] = []
+    modified_funcs: list[str] = []
+    static_funcs: set[str] = set()
+    domain_tokens: collections.Counter[str] = collections.Counter()
+
+    for fn in funcs:
+        clean_fn = fn.strip()
+        if clean_fn and clean_fn not in modified_funcs:
+            modified_funcs.append(clean_fn)
+
+    for spec in locations:
+        rel, lo, hi = parse_location_spec(spec)
+        fpath = Path(repo) / rel
+        if not fpath.is_file():
+            raise FileNotFoundError(f"Location file not found in repo: {rel}")
+        if rel not in changed_files:
+            changed_files.append(rel)
+
+        lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+        total = len(lines)
+        if total == 0:
+            continue
+
+        if lo is None:
+            # Try locating a user-provided --func inside this file before defaulting to top 80 lines.
+            found_line = None
+            for fn in funcs:
+                for idx, line in enumerate(lines, start=1):
+                    if line.startswith((" ", "\t", "#", "/", "*")):
+                        continue
+                    m = FUNC_DEF_RE.match(line)
+                    if m and m.group(1).split("::")[-1] == fn:
+                        found_line = idx
+                        break
+                if found_line is not None:
+                    break
+            if found_line is not None:
+                lo = found_line
+                hi = min(total, found_line + 40)
+            else:
+                lo = 1
+                hi = min(total, 80)
+        else:
+            lo = max(1, min(total, lo))
+            hi = max(lo, min(total, hi or lo))
+
+        enc_header, enc_name, enc_static = _find_enclosing_function(lines, lo)
+        if enc_header and enc_header not in hunk_headers:
+            hunk_headers.append(enc_header)
+        if enc_name:
+            if enc_name not in modified_funcs:
+                modified_funcs.append(enc_name)
+            if enc_static:
+                static_funcs.add(enc_name)
+
+        hunk_spans.append({
+            "file": rel,
+            "start_line": lo,
+            "end_line": hi,
+            "old_start": lo,
+            "old_end": hi,
+            "enclosing_header": enc_header,
+            "substantive_lines": max(1, hi - lo + 1),
+        })
+
+        win_lo = max(1, lo - 15)
+        win_hi = min(total, hi + 15)
+        in_block = False
+        for line in lines[win_lo - 1 : win_hi]:
+            cleaned, in_block = strip_comments_and_strings(line, in_block)
+            for tok in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{3,}\b", cleaned):
+                if tok in CPP_STOPWORDS or tok in CONTROL_KEYWORDS or is_macro_noise(tok):
+                    continue
+                domain_tokens[tok] += 1
+
+        if len(snippets) < 6:
+            body = "\n".join(f"{ln_no}: {lines[ln_no - 1]}" for ln_no in range(win_lo, win_hi + 1))
+            snippets.append({
+                "file": rel,
+                "pre_fix_range": f"{win_lo}-{win_hi}",
+                "enclosing_header": enc_header,
+                "source": "workspace_current",
+                "snippet": body,
+            })
+
+    top_ids: list[str] = []
+    for sym in symbols:
+        s = sym.strip()
+        if s and s not in top_ids:
+            top_ids.append(s)
+    for tok, _ in domain_tokens.most_common(20):
+        if tok not in top_ids:
+            top_ids.append(tok)
+        if len(top_ids) >= 20:
+            break
+
+    anchors = {
+        "hunk_headers": hunk_headers[:20],
+        "modified_function_names": modified_funcs[:12],
+        "static_function_names": [fn for fn in modified_funcs if fn in static_funcs][:12],
+        "top_diff_identifiers": top_ids,
+    }
+    return changed_files, anchors, hunk_spans[:40], snippets
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Extract seed bug context (v4.0) for generalization.")
+    parser = argparse.ArgumentParser(description="Extract seed bug context (v4.1) for generalization.")
     parser.add_argument("--repo", required=True, help="Path to git repository")
-    parser.add_argument("--commit", help="Git commit SHA of the bugfix")
-    parser.add_argument("--diff", help="Path to a unified diff file (if no commit)")
+    parser.add_argument("--commit", help="Git commit SHA of the bugfix (post-fix mode)")
+    parser.add_argument("--diff", help="Path to a unified diff file (pre-commit / MR mode)")
+    parser.add_argument(
+        "--location",
+        action="append",
+        default=[],
+        help="Pre-fix RCA seed location `<rel_path>[:<line>|<start>-<end>]` (repeatable; no patch required)",
+    )
+    parser.add_argument("--func", action="append", default=[], help="Optional seed function name(s) for --location mode")
+    parser.add_argument("--symbol", action="append", default=[], help="Optional domain symbol(s) for --location mode")
+    parser.add_argument("--rca", default="", help="Optional root-cause summary for --location mode")
     parser.add_argument("--max-diff-lines", type=int, default=360, help="Max diff lines in output (default: 360)")
     parser.add_argument("--with-invariants", action="store_true", default=True, help="Include matched learned invariants (default: True)")
     parser.add_argument("--no-invariants", dest="with_invariants", action="store_false", help="Omit learned invariants from output")
@@ -792,7 +952,13 @@ def main() -> int:
     skill_dir = Path(__file__).resolve().parent.parent
     sym_map = load_symmetry_map(skill_dir)
 
+    mode_count = sum(bool(x) for x in (args.commit, args.diff, args.location))
+    if mode_count != 1:
+        print("Error: specify exactly one of --commit, --diff, or --location", file=sys.stderr)
+        return 2
+
     if args.commit:
+        mode = "commit"
         meta = run_git(args.repo, ["show", "-s", "--format=%H%n%an%n%ad%n%s%n%b", args.commit])
         meta_lines = meta.splitlines()
         commit_info = {
@@ -807,31 +973,57 @@ def main() -> int:
         diff_text = run_git(args.repo, ["show", "--format=", args.commit, "--", "src/"])
         if not diff_text.strip():
             diff_text = run_git(args.repo, ["show", "--format=", args.commit])
+        diff_lines = diff_text.splitlines()
+        anchors, hunk_spans, hunk_diff_snippets = extract_anchors_and_spans(diff_text)
+        if not anchors.get("top_diff_identifiers"):
+            anchors["fallback_body_identifiers"] = extract_fallback_body_identifiers(args.repo, hunk_spans)
+        pre_fix_snippets = extract_pre_fix_calibration_snippets(
+            args.repo, args.commit, changed_files, hunk_spans, hunk_diff_snippets
+        )
+        balanced_diff, file_diff_stats, diff_truncated = build_balanced_diff_excerpt(diff_text, args.max_diff_lines)
     elif args.diff:
+        mode = "diff"
         commit_info = {"sha": "local-diff", "subject": os.path.basename(args.diff), "body": ""}
         diff_text = Path(args.diff).read_text(encoding="utf-8", errors="replace")
         changed_files = re.findall(r"^\+\+\+ b/(.+)$", diff_text, flags=re.MULTILINE)
+        diff_lines = diff_text.splitlines()
+        anchors, hunk_spans, hunk_diff_snippets = extract_anchors_and_spans(diff_text)
+        if not anchors.get("top_diff_identifiers"):
+            anchors["fallback_body_identifiers"] = extract_fallback_body_identifiers(args.repo, hunk_spans)
+        pre_fix_snippets = extract_pre_fix_calibration_snippets(
+            args.repo, None, changed_files, hunk_spans, hunk_diff_snippets
+        )
+        balanced_diff, file_diff_stats, diff_truncated = build_balanced_diff_excerpt(diff_text, args.max_diff_lines)
     else:
-        print("Error: specify either --commit or --diff", file=sys.stderr)
-        return 2
-
-    diff_lines = diff_text.splitlines()
-    anchors, hunk_spans, hunk_diff_snippets = extract_anchors_and_spans(diff_text)
-    if not anchors.get("top_diff_identifiers"):
-        anchors["fallback_body_identifiers"] = extract_fallback_body_identifiers(args.repo, hunk_spans)
+        mode = "pre_fix_rca"
+        try:
+            changed_files, anchors, hunk_spans, pre_fix_snippets = extract_pre_fix_location_context(
+                args.repo, args.location, args.func, args.symbol
+            )
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        if not anchors.get("top_diff_identifiers"):
+            anchors["fallback_body_identifiers"] = extract_fallback_body_identifiers(args.repo, hunk_spans)
+        commit_info = {
+            "sha": "pre-fix-rca",
+            "subject": f"Pre-fix RCA seed ({', '.join(args.location)})",
+            "body": args.rca.strip(),
+        }
+        diff_lines = []
+        balanced_diff = ""
+        file_diff_stats = []
+        diff_truncated = False
 
     matched_families = match_symmetry_families(changed_files, sym_map, args.repo)
     related_families = find_related_symmetry_families(matched_families, sym_map, args.repo)
     matched_invariants = (
         query_matched_invariants(skill_dir, matched_families, changed_files) if args.with_invariants else []
     )
-    pre_fix_snippets = extract_pre_fix_calibration_snippets(
-        args.repo, args.commit if args.commit else None, changed_files, hunk_spans, hunk_diff_snippets
-    )
-    balanced_diff, file_diff_stats, diff_truncated = build_balanced_diff_excerpt(diff_text, args.max_diff_lines)
 
     result = {
-        "schema_version": "4.0",
+        "schema_version": "4.1",
+        "mode": mode,
         "repo": args.repo,
         "commit": commit_info,
         "changed_files": changed_files,

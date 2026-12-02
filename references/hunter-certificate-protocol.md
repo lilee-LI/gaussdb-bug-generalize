@@ -41,16 +41,17 @@ Never rush a `CLEARED` verdict near turn limits. Explicitly verify:
    path in `related_symmetry_families` from Stage 0 (e.g., `wlm_internode_protocol` when
    `replication_channels` matched; `external_command_exec` when `job_scheduler_events` matched).
 
-## Axis 0 Specific Checklist (Patch Completeness, Bypass & Regression)
+## Axis 0 Specific Checklist (Patch Audit in Post-Fix Mode / Fix-Design Surface in Pre-Fix Mode)
 
-When assigned **Axis 0**, explicitly inspect ALL FIVE items:
-1. Equivalent write/read channels (`assign_hook`, reloptions, setters, helpers) bypassing the guard.
+When assigned **Axis 0**, explicitly inspect ALL FIVE items (auditing the existing patch in
+`commit`/`diff` mode, or auditing the planned fix boundary before coding in `pre_fix_rca` mode):
+1. Equivalent write/read channels (`assign_hook`, reloptions, setters, helpers) that bypass or must be co-fixed with the seed guard.
 2. Equivalent sibling AST/enum/type nodes AND **multi-phase pass ordering** (e.g., `ATPrepCmd`
    Phase 1 prep checks defeated by `ATExecCmd` Phase 2 ascending pass execution).
 3. Surface mismatch between check-time and execution-time representations (raw vs inlined,
    role OID string vs role `Name`).
 4. Early returns, `PG_CATCH`, `Reset`/`tearDown`, and **`upgrade_sql` vs `initdb` ACL parity**.
-5. **Fix-induced over-restriction / regression**: Does the new cap, check, or `REVOKE` reject
+5. **Over-restriction / regression risk**: Does the new or planned cap, check, or `REVOKE` reject
    legitimate variable-size payloads, special topologies, or valid read-only branches?
 
 ## Required Output Format per Suspect (Semi-Formal Logical Certificate)

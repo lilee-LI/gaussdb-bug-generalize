@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.1.0 — Native Pre-Fix RCA Mode (`--location`)
+- **Pre-Fix / Unfixed Root-Cause Mode (`scripts/extract_seed_context.py` v4.1)**:
+  - Added `--location <rel_path[:line|start-end]>` (repeatable), `--func`, `--symbol`, and `--rca` flags so engineers can run full 5-stage bug generalization **before writing a patch**.
+  - Emits an isomorphic Stage 0 JSON (`schema_version: "4.1"`, `mode: "pre_fix_rca"`) directly from current workspace source files, automatically resolving enclosing function headers, `pre_fix_calibration_snippets` (`source: "workspace_current"`), `same_file_sibling_functions`, `matched_symmetry_families`, 1-hop `related_symmetry_families`, `matched_invariants`, `historical_cochange_files`, and `caller_cooccurrence`.
+- **Dual-Mode Axis 0 & Trigger Guidance (`SKILL.md`, `references/hunter-certificate-protocol.md`, `references/report-template.md`)**:
+  - Updated triggers and workflow to cover both post-fix patch auditing (`--commit`/`--diff`) and pre-fix design-surface auditing (`--location`: enumerating equivalent channels, pass ordering, check-vs-exec surfaces, and over-restriction hazards before coding).
+- **Tests & Live Verification**:
+  - Added `test_pre_fix_location_rca_mode` to `tests/test_skill_scripts.py` (9/9 PASS) and verified end-to-end Pre-Fix RCA execution via Claude Code on an unfixed `openGauss-server` bug.
+
 ## v4.0.0 — Quality-First Commercial GA (RSI Round 3)
 - **Zero-Starvation Multi-File Stage 0 Extractor (`scripts/extract_seed_context.py` v4.0)**:
   - Balanced per-file diff budgeting (`--max-diff-lines` default `360`) + `file_diff_stats` so every modified file in 5–10 file kernel commits remains visible.

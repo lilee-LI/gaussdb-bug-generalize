@@ -101,11 +101,76 @@ class TestExtractSeedContext(unittest.TestCase):
             meta = json.loads(proc.stdout)
             self.assertEqual(meta["status"], "ok")
             data = json.loads(out_file.read_text(encoding="utf-8"))
-            self.assertEqual(data["schema_version"], "4.0")
+            self.assertEqual(data["schema_version"], "4.1")
+            self.assertEqual(data["mode"], "diff")
             self.assertEqual(data["anchors"]["top_diff_identifiers"], [])
             self.assertIn("LookupTargetCtid", data["anchors"]["fallback_body_identifiers"])
             self.assertTrue(len(data["matched_invariants"]) >= 1)
             self.assertEqual(len(data["pre_fix_calibration_snippets"]), 1)
+
+    def test_pre_fix_location_rca_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            target = repo / "src/gausskernel/storage/replication/datareceiver.cpp"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                "\n".join([
+                    "static void ParseDataHeader(char *buf, Size nbytes) {",
+                    "    if (nbytes == 0) return;",
+                    "}",
+                    "",
+                    "void DataRcvReceive(char *buf, Size nbytes)",
+                    "{",
+                    "    uint32 currentlen = 0;",
+                    "    PushToWriterQueue(buf, currentlen);",
+                    "    nbytes -= currentlen;",
+                    "}",
+                    "",
+                    "static void DataRcvSendReply(bool force) {}",
+                ]),
+                encoding="utf-8",
+            )
+            caller = repo / "src/gausskernel/cbb/workload/cpwlm.cpp"
+            caller.parent.mkdir(parents=True, exist_ok=True)
+            caller.write_text("void InvokeQueue(char *b, int n) { PushToWriterQueue(b, n); }\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "init"], capture_output=True, check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "src/"], capture_output=True, check=True)
+
+            out_file = repo / "prefix_out.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "extract_seed_context.py"),
+                    "--repo",
+                    str(repo),
+                    "--location",
+                    "src/gausskernel/storage/replication/datareceiver.cpp:7-9",
+                    "--symbol",
+                    "PushToWriterQueue",
+                    "--rca",
+                    "Missing currentlen <= nbytes check before PushToWriterQueue and nbytes subtraction",
+                    "--out",
+                    str(out_file),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(proc.stdout)["status"], "ok")
+            data = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["schema_version"], "4.1")
+            self.assertEqual(data["mode"], "pre_fix_rca")
+            self.assertEqual(data["diff"], "")
+            self.assertEqual(data["diff_total_lines"], 0)
+            self.assertIn("DataRcvReceive", data["anchors"]["modified_function_names"])
+            self.assertIn("PushToWriterQueue", data["anchors"]["top_diff_identifiers"])
+            self.assertEqual(len(data["pre_fix_calibration_snippets"]), 1)
+            self.assertEqual(data["pre_fix_calibration_snippets"][0]["source"], "workspace_current")
+            self.assertIn("replication_channels", [f["id"] for f in data["matched_symmetry_families"]])
+            self.assertIn("wlm_internode_protocol", [f["id"] for f in data["related_symmetry_families"]])
+            self.assertIn("PushToWriterQueue", [c["symbol"] for c in data["caller_cooccurrence"]])
+            sib_names = [s["function"] for s in data["same_file_sibling_functions"]]
+            self.assertIn("ParseDataHeader", sib_names)
 
     def test_multifile_balanced_diff_snippets_siblings_and_related_families(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,7 +249,8 @@ class TestExtractSeedContext(unittest.TestCase):
                 check=True,
             )
             data = json.loads(out_file.read_text(encoding="utf-8"))
-            self.assertEqual(data["schema_version"], "4.0")
+            self.assertEqual(data["schema_version"], "4.1")
+            self.assertEqual(data["mode"], "diff")
             self.assertTrue(data["diff_truncated"])
             self.assertEqual(len(data["file_diff_stats"]), 5)
             for rp in rel_paths[:5]:

@@ -63,8 +63,12 @@ gaussdb-bug-generalize/
 Zero third-party Python dependencies (Python 3 stdlib only):
 
 ```bash
-# Stage 0 on a commit SHA (or pass --diff patch.diff for pre-commit MR review)
+# Stage 0 on a post-fix commit SHA, pre-commit --diff, OR unfixed pre-fix --location:
 python scripts/extract_seed_context.py --repo /path/to/openGauss-server --commit <commit-sha>
+python scripts/extract_seed_context.py --repo /path/to/openGauss-server --diff patch.diff
+python scripts/extract_seed_context.py --repo /path/to/openGauss-server \
+  --location src/gausskernel/process/job/gs_job_manager.cpp:1153-1166 \
+  --rca "run_procedure_job concatenates argument values into SQL without escaping"
 
 # Verify learned invariants have zero file/line/symbol drift against your target kernel tree
 python scripts/manage_memory.py verify-invariants --repo /path/to/openGauss-server --strict
@@ -78,9 +82,12 @@ python -m unittest discover -s tests -v
 
 ### Trigger in Conversation
 
-In Antigravity or Claude Code, simply say:
+In Antigravity or Claude Code, simply say (post-fix OR pre-fix before writing a patch):
 
 > 帮我针对 commit `<sha>` 在 `<repo-path>` 里做一次举一反三充分排查
+>
+> 或者（还没写补丁，刚定位到根因）：
+> `src/gausskernel/process/job/gs_job_manager.cpp:1153-1166` 还没修，根因是存储过程作业参数未转义直接拼入 SQL，帮我先举一反三排查同类问题和修复边界
 
 ### Optional Upgrades
 

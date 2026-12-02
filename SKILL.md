@@ -1,21 +1,22 @@
 ---
 name: gaussdb-bug-generalize
 description: >-
-  Post-fix bug generalization ("举一反三" / variant analysis / sibling bug hunting)
+  Post-fix AND pre-fix bug generalization ("举一反三" / variant analysis / sibling bug hunting)
   for GaussDB and openGauss C++ database kernel codebases. Trigger whenever the user
-  has found or fixed a kernel bug (with a commit hash, diff, or root cause analysis)
-  and wants to systematically hunt for similar/sibling bugs across the codebase without
+  has found or fixed a kernel bug — whether they provide a commit hash, a diff/MR patch, OR
+  only an unfixed bug's root cause and source location (`file:line` / function) before writing
+  a fix — and wants to systematically hunt for similar/sibling bugs across the codebase without
   relying on high-false-positive AST/static rules. Also trigger on phrases like
   "举一反三", "同类问题排查", "排查同类bug", "variant analysis", "sibling bug",
-  "修完这个bug查一下其他地方有没有类似问题", or "充分排查".
+  "修完这个bug查一下其他地方有没有类似问题", "还没修", "刚定位到根因", "修之前帮我举一反三", or "充分排查".
 ---
 
-# GaussDB / openGauss Bug Generalization Skill (v4.0)
+# GaussDB / openGauss Bug Generalization Skill (v4.1)
 
 Systematically hunt for sibling bugs, patch bypasses, fix-induced regressions, and semantic
-variants in a C++ database kernel after a bug has been fixed and its root cause is
-understood — engineered for **high-recall deep mining**, **zero false-positive noise**,
-**multi-file diff awareness**, and **CI/SARIF delivery**.
+variants in a C++ database kernel — **both post-fix (from a commit/diff) and pre-fix (from
+an unfixed root cause + `file:line`, before writing a patch)** — engineered for **high-recall
+deep mining**, **zero false-positive noise**, **multi-file diff awareness**, and **CI/SARIF delivery**.
 
 ## Core Design Principles
 
@@ -25,9 +26,14 @@ understood — engineered for **high-recall deep mining**, **zero false-positive
    be escaped for every consuming interpreter"*). NEVER narrow the Defect Contract strictly to
    the literal patched function name (`pq_getmessage`) when parallel parsers or sibling sinks
    violate the same semantic invariant.
-2. **Audit the Patch Itself First (Axis 0)**: Kernel fixes often leave an equivalent bypass
-   channel open (including multi-phase DDL/command pass ordering) OR introduce an
-   **over-restriction regression** that breaks valid callers, special topologies, or upgrade ACLs.
+2. **Audit Axis 0 First (Dual Mode)**:
+   - **Post-fix / MR (`--commit` / `--diff`)**: Audit the patch itself for equivalent bypass
+     channels (including multi-phase DDL/command pass ordering) OR **over-restriction regressions**
+     that break valid callers, special topologies, or upgrade ACLs.
+   - **Pre-fix / Unfixed RCA (`--location`)**: Audit the **Fix Design Surface** before coding —
+     enumerate every equivalent read/write channel, pass-ordering constraint, check-vs-exec
+     surface, cleanup path, and potential over-restriction hazard so the upcoming fix closes
+     all channels in one shot without regressions.
 3. **Hard Anti-Stall & Read-Only Rule**: NEVER use `Write`/`Edit` tools, NEVER write files
    or `--out` paths under `/tmp` (Windows-incompatible), and NEVER write/debug ad-hoc
    Python/regex/AST scanner scripts during an audit. For small syntactic/control-flow fixes
@@ -64,14 +70,22 @@ In **one parallel batch**, read `references/defect-contract-schema.md`,
 `references/report-template.md`, and run (stdout directly — NEVER `--out /tmp/...`):
 
 ```bash
+# 1. Post-fix commit:
 python "<skill-dir>/scripts/extract_seed_context.py" --repo "<repo-path>" --commit "<commit-sha>"
+
+# 2. Pre-commit / MR unified diff:
+python "<skill-dir>/scripts/extract_seed_context.py" --repo "<repo-path>" --diff "<patch-file>"
+
+# 3. Pre-fix / unfixed RCA-only (no patch written yet — pass one or more --location flags):
+python "<skill-dir>/scripts/extract_seed_context.py" --repo "<repo-path>" \
+  --location "<rel-path>:<start>-<end>" [--func "<func-name>"] [--symbol "<sym>"] [--rca "<root-cause>"]
 ```
 
-For pre-commit / MR patches without a commit SHA, pass `--diff "<patch-file>"` instead.
-`extract_seed_context.py` (v4.0) provides balanced multi-file diff excerpts (`--max-diff-lines 360`),
-`file_diff_stats`, macro/comment filtering, round-robin `pre_fix_calibration_snippets` (up to 6),
-non-static `caller_cooccurrence`, `matched_symmetry_families`, 1-hop `related_symmetry_families`,
-and `matched_invariants` from `memory/learned-invariants.json`.
+`extract_seed_context.py` (v4.1) produces an isomorphic JSON payload across all 3 modes (`mode`:
+`commit` / `diff` / `pre_fix_rca`), providing balanced multi-file diff excerpts (`--max-diff-lines 360`),
+`file_diff_stats`, macro/comment filtering, round-robin `pre_fix_calibration_snippets` (from `commit^`,
+diff context, or current workspace files in `pre_fix_rca` mode), non-static `caller_cooccurrence`,
+`matched_symmetry_families`, 1-hop `related_symmetry_families`, and `matched_invariants`.
 
 ---
 
@@ -85,12 +99,12 @@ and verify `calibration_check` directly against `pre_fix_calibration_snippets`.
 
 ### Stage 2: Multi-Axis Expansion Plan (Axes 0 + A–D)
 
-- **Axis 0 — Patch Completeness, Bypass & Regression Audit (Mandatory)**:
-  1. Equivalent write/read channels bypassing the guard (`assign_hook`, reloptions, setters),
+- **Axis 0 — Patch Completeness / Bypass / Regression (Post-Fix) OR Fix-Design Surface Audit (Pre-Fix) (Mandatory)**:
+  1. Equivalent write/read channels that would bypass the fix (`assign_hook`, reloptions, setters),
   2. Equivalent AST/enum/type siblings & **multi-phase pass ordering** (e.g., `ATPrepCmd` Phase 1 vs `ATExecCmd` Phase 2),
   3. Surface mismatch between check-time and execution-time representations (raw vs inlined, OID vs Name),
   4. Error/early-return/upgrade-vs-initdb paths (`PG_CATCH`, `Reset`, `upgrade_sql` vs `system_views.sql`),
-  5. **Fix-induced over-restriction / regression** on valid callers, variable-size payloads, or topologies.
+  5. **Over-restriction / regression hazard**: Will capping, tightening, or revoking reject valid callers, variable-size payloads, or special topologies?
 - **Axis A — Same-Object / Same-Subsystem Lifecycle**: Remaining branches touching the same struct, enum, lock, or table.
 - **Axis B — Kernel Symmetry & Co-Occurrence**: `matched_symmetry_families`, `same_file_sibling_functions`, `historical_cochange_files`, `caller_cooccurrence`.
 - **Axis C — Symbol / API / Type Anchors**: Targeted `clangd` `find_references` (if available) or `Grep` on domain symbols.
@@ -134,7 +148,7 @@ Emit the final report strictly per `references/report-template.md`.
 
 ## Bundled Resources
 
-- `scripts/extract_seed_context.py` — One-shot Stage 0 extractor v4.0 (Python 3 stdlib).
+- `scripts/extract_seed_context.py` — One-shot Stage 0 extractor v4.1 (`--commit`, `--diff`, and Pre-Fix `--location` modes; Python 3 stdlib).
 - `scripts/manage_memory.py` — Knowledge Flywheel & invariant drift verifier CLI (`verify-invariants`).
 - `scripts/verify_sql_repro.py` — Optional Stage 4b SQL/ASan sandbox reproducer.
 - `scripts/report_to_sarif.py` — Commercial SARIF 2.1.0 & JSON CI exporter.
